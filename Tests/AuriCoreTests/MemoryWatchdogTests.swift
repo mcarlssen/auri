@@ -1,5 +1,4 @@
 import CoreML
-import Darwin
 import XCTest
 @testable import AuriCore
 
@@ -74,23 +73,6 @@ final class MemoryWatchdogTests: XCTestCase {
         }
     }()
 
-    // MARK: - Memory helper
-
-    /// Current resident (physical) memory footprint of this process, in
-    /// bytes, as reported by the kernel via TASK_VM_INFO. This is the same
-    /// metric backing Xcode's memory gauge / Activity Monitor's "Memory"
-    /// column.
-    private func residentFootprint() -> UInt64 {
-        var info = task_vm_info_data_t()
-        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
-        let result = withUnsafeMutablePointer(to: &info) {
-            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
-            }
-        }
-        return result == KERN_SUCCESS ? info.phys_footprint : 0
-    }
-
     // MARK: - Test
 
     func testRepeatedPredictionsDoNotAccumulateMemory() throws {
@@ -128,7 +110,7 @@ final class MemoryWatchdogTests: XCTestCase {
             }
         }
 
-        let baseline = residentFootprint()
+        let baseline = MemoryFuse.footprintBytes()
         guard baseline > 0 else {
             throw XCTSkip("task_info(TASK_VM_INFO) reported 0 bytes; cannot measure resident footprint on this host.")
         }
@@ -144,7 +126,7 @@ final class MemoryWatchdogTests: XCTestCase {
             }
         }
 
-        let after = residentFootprint()
+        let after = MemoryFuse.footprintBytes()
         let growthBytes = after > baseline ? after - baseline : 0
         let growthMB = Double(growthBytes) / (1024 * 1024)
 

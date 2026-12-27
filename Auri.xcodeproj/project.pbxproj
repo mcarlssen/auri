@@ -53,6 +53,7 @@
 		3BE36F1E011855FCCD72E2FF /* BestRecordingsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE90EB698145219C49B181EE /* BestRecordingsStore.swift */; };
 		A10000000000000000000044 /* ConfidenceRollingEstimator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000046 /* ConfidenceRollingEstimator.swift */; };
 		A10000000000000000000045 /* ConfidenceThresholdControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000047 /* ConfidenceThresholdControls.swift */; };
+		A10000000000000000000104 /* MemoryBounds.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000104 /* MemoryBounds.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -104,6 +105,7 @@
 		CE90EB698145219C49B181EE /* BestRecordingsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BestRecordingsStore.swift; sourceTree = "<group>"; };
 		A20000000000000000000046 /* ConfidenceRollingEstimator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfidenceRollingEstimator.swift; sourceTree = "<group>"; };
 		A20000000000000000000047 /* ConfidenceThresholdControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfidenceThresholdControls.swift; sourceTree = "<group>"; };
+		A20000000000000000000104 /* MemoryBounds.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryBounds.swift; sourceTree = "<group>"; };
 		A30000000000000000000001 /* Auri.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Auri.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -178,6 +180,7 @@
 			children = (
 				A20000000000000000000006 /* Settings.swift */,
 				A20000000000000000000007 /* Cooldown.swift */,
+				A20000000000000000000104 /* MemoryBounds.swift */,
 				A20000000000000000000008 /* IgnoreList.swift */,
 				A20000000000000000000100 /* DetectionCorroborator.swift */,
 				84175DF194BE66A4DECE94A5 /* ExpectedNearbyBuilder.swift */,
@@ -347,6 +350,7 @@
 				A10000000000000000000005 /* BirdDetection.swift in Sources */,
 				A10000000000000000000006 /* Settings.swift in Sources */,
 				A10000000000000000000007 /* Cooldown.swift in Sources */,
+				A10000000000000000000104 /* MemoryBounds.swift in Sources */,
 				A10000000000000000000008 /* IgnoreList.swift in Sources */,
 				A10000000000000000000100 /* DetectionCorroborator.swift in Sources */,
 				898715EE573CE9C25B62F367 /* ExpectedNearbyBuilder.swift in Sources */,

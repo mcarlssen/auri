@@ -3,12 +3,6 @@ import SwiftUI
 
 struct MenuBarView: View {
     @ObservedObject var viewModel: BirdDetectionViewModel
-    @ObservedObject private var audioHandler: AudioHandler
-
-    init(viewModel: BirdDetectionViewModel) {
-        self.viewModel = viewModel
-        self.audioHandler = viewModel.audioHandler
-    }
 
     /// Most-recent detections deduped by species, so the popover surfaces
     /// unique birds rather than repeats of the same one.
@@ -31,7 +25,10 @@ struct MenuBarView: View {
             ListenStatusPill(viewModel: viewModel)
 
             if viewModel.isListening {
-                levelBar
+                LiveLevelBar(feed: viewModel.audioHandler.live, tint: .green)
+                    .frame(height: 4)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Input level")
             }
 
             Divider()
@@ -67,21 +64,6 @@ struct MenuBarView: View {
         .onAppear {
             Task { await viewModel.bootstrapIfNeeded() }
         }
-    }
-
-    private var levelBar: some View {
-        Capsule()
-            .fill(.quaternary)
-            .frame(height: 4)
-            .overlay(alignment: .leading) {
-                GeometryReader { proxy in
-                    Capsule()
-                        .fill(.green)
-                        .frame(width: proxy.size.width * CGFloat(min(1, max(0, audioHandler.level))))
-                }
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Input level")
     }
 
     private func detectionRow(_ detection: BirdDetection) -> some View {
