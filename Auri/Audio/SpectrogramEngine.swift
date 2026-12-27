@@ -107,15 +107,19 @@ final class SpectrogramEngine {
 
     private var rawAudioData: [Float] = []
     private var rawAudioReadIndex = 0
-    private var columnRing: [[Float]]
-    private let emptyColumn: [Float]
+    /// Display row for each FFT bin, or -1 when it's outside the shown range.
+    /// Fixed until the display settings change, so it isn't recomputed per column.
+    private var displayRowForBin: [Int] = []
+    private var column: [Float]
+    /// Opaque BGRA pixels, one image row per frequency row. Columns form a ring:
+    /// the next one to overwrite (`columnWriteIndex`) is also the oldest shown.
+    private var pixelRing: [UInt32]
+    private static let blankPixel = pixel(shade: 0)
     private var columnWriteIndex = 0
     private var columnsFilled = 0
     private var totalColumnsWritten: UInt64 = 0
-    private var rgbaPixels: [UInt8]
     private var version: UInt64 = 0
-    private let rgbColorSpace = CGColorSpaceCreateDeviceRGB()
-    private let emptyCGImage: CGImage
+    private let rgbColorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
 
     init(configuration: SpectrogramConfiguration) {
         self.sampleRate = configuration.sampleRate
@@ -145,17 +149,12 @@ final class SpectrogramEngine {
         self.fftReal = [Float](repeating: 0, count: sampleCount / 2)
         self.fftImag = [Float](repeating: 0, count: sampleCount / 2)
         self.powerSpectrum = [Float](repeating: 0, count: sampleCount / 2)
-        self.emptyColumn = [Float](repeating: 0, count: Self.displayHeight)
-        self.columnRing = (0..<Self.displayWidth).map { _ in
-            [Float](repeating: 0, count: Self.displayHeight)
-        }
-        self.rgbaPixels = [UInt8](repeating: 0, count: Self.displayWidth * Self.displayHeight * 4)
-        self.emptyCGImage = Self.makeRGBCGImage(
-            pixels: rgbaPixels,
-            width: Self.displayWidth,
-            height: Self.displayHeight,
-            colorSpace: rgbColorSpace
-        ) ?? Self.fallbackImage()
+        self.column = [Float](repeating: 0, count: Self.displayHeight)
+        self.pixelRing = [UInt32](
+            repeating: Self.blankPixel,
+            count: Self.displayWidth * Self.displayHeight
+        )
+        rebuildDisplayRows()
     }
 
     deinit {
@@ -177,9 +176,7 @@ final class SpectrogramEngine {
         columnWriteIndex = 0
         columnsFilled = 0
         totalColumnsWritten = 0
-        for index in columnRing.indices {
-            columnRing[index] = [Float](repeating: 0, count: displayHeight)
-        }
+        for index in pixelRing.indices { pixelRing[index] = Self.blankPixel }
     }
 
     func discardBacklogIfBehind() {
@@ -213,19 +210,13 @@ final class SpectrogramEngine {
         minFrequency = configuration.minFrequency
         maxFrequency = configuration.maxFrequency
         frequencyScale = configuration.frequencyScale
+        rebuildDisplayRows()
     }
 
     func makeSnapshot() -> Snapshot {
         version &+= 1
-        renderPixels()
-        let image = Self.makeRGBCGImage(
-            pixels: rgbaPixels,
-            width: displayWidth,
-            height: displayHeight,
-            colorSpace: rgbColorSpace
-        ) ?? emptyCGImage
         return Snapshot(
-            cgImage: image,
+            cgImage: makeImage(),
             width: displayWidth,
             height: displayHeight,
             version: version,
@@ -291,25 +282,33 @@ final class SpectrogramEngine {
             }
         }
 
-        let binCount = sampleCount / 2
+        let binCount = vDSP_Length(sampleCount / 2)
+        var floorPower: Float = 1e-16
+        var reference: Float = 1
+        powerSpectrum.withUnsafeMutableBufferPointer { power in
+            guard let base = power.baseAddress else { return }
+            vDSP_vthr(base, 1, &floorPower, base, 1, binCount)
+            vDSP_vdbcon(base, 1, &reference, base, 1, binCount, 0)
+        }
 
-        var column = [Float](repeating: 0, count: displayHeight)
-        let nyquist = Float(sampleRate) / 2
-        let displayMaxFrequency = min(maxFrequency, nyquist * 0.98)
-
-        for bin in 0..<binCount {
-            let frequency = Float(bin) * nyquist / Float(binCount)
-            guard frequency >= minFrequency, frequency <= displayMaxFrequency else { continue }
-
-            let db = 10 * log10f(max(powerSpectrum[bin], 1e-16))
-            let normalized = normalizedPower(db)
-            let displayBin = displayBinIndex(for: frequency, maxFrequency: displayMaxFrequency)
-            guard displayBin >= 0, displayBin < displayHeight else { continue }
-            column[displayBin] = max(column[displayBin], normalized)
+        for row in column.indices { column[row] = 0 }
+        for (bin, row) in displayRowForBin.enumerated() where row >= 0 {
+            column[row] = max(column[row], normalizedPower(powerSpectrum[bin]))
         }
 
         normalizeColumnPeak(&column)
-        storeColumn(column)
+        storeColumn()
+    }
+
+    private func rebuildDisplayRows() {
+        let binCount = sampleCount / 2
+        let nyquist = Float(sampleRate) / 2
+        let displayMaxFrequency = min(maxFrequency, nyquist * 0.98)
+        displayRowForBin = (0..<binCount).map { bin in
+            let frequency = Float(bin) * nyquist / Float(binCount)
+            guard frequency >= minFrequency, frequency <= displayMaxFrequency else { return -1 }
+            return displayBinIndex(for: frequency, maxFrequency: displayMaxFrequency)
+        }
     }
 
     private func normalizeColumnPeak(_ column: inout [Float]) {
@@ -324,17 +323,18 @@ final class SpectrogramEngine {
         max(0, min(1, (db - minDB) / (maxDB - minDB)))
     }
 
-    private func storeColumn(_ column: [Float]) {
-        columnRing[columnWriteIndex] = column
+    private static func pixel(shade: UInt8) -> UInt32 {
+        UInt32(shade) * 0x0001_0101 | 0xFF00_0000
+    }
+
+    private func storeColumn() {
+        for row in 0..<displayHeight {
+            pixelRing[row * displayWidth + columnWriteIndex] =
+                Self.pixel(shade: UInt8(clamping: Int(column[row] * 255)))
+        }
         columnWriteIndex = (columnWriteIndex + 1) % displayWidth
         columnsFilled = min(columnsFilled + 1, displayWidth)
         totalColumnsWritten &+= 1
-    }
-
-    private func column(atAge age: Int) -> [Float] {
-        guard age < columnsFilled else { return emptyColumn }
-        let ringIndex = (columnWriteIndex - 1 - age + displayWidth * 8) % displayWidth
-        return columnRing[ringIndex]
     }
 
     private func displayBinIndex(for frequency: Float, maxFrequency: Float) -> Int {
@@ -346,55 +346,45 @@ final class SpectrogramEngine {
         return Int(max(0, min(1, position)) * Float(displayHeight - 1))
     }
 
-    private func renderPixels() {
+    /// Unrolls the ring so the oldest column is on the left and the newest on the right.
+    private func makeImage() -> CGImage {
         let width = displayWidth
-        let height = displayHeight
-
-        for displayX in 0..<width {
-            let age = width - 1 - displayX
-            let sourceColumn = column(atAge: age)
-            for row in 0..<height {
-                let freqIndex = height - 1 - row
-                let value = sourceColumn[freqIndex]
-                let shade = UInt8(clamping: Int(value * 255))
-                // CGContext origin is bottom-left; write rows accordingly.
-                let offset = ((height - 1 - row) * width + displayX) * 4
-                rgbaPixels[offset] = shade
-                rgbaPixels[offset + 1] = shade
-                rgbaPixels[offset + 2] = shade
-                rgbaPixels[offset + 3] = 255
+        let pixelBytes = MemoryLayout<UInt32>.size
+        let olderColumns = width - columnWriteIndex
+        var data = Data(count: width * displayHeight * pixelBytes)
+        data.withUnsafeMutableBytes { destination in
+            pixelRing.withUnsafeBytes { source in
+                guard let to = destination.baseAddress, let from = source.baseAddress else { return }
+                for row in 0..<displayHeight {
+                    let rowStart = row * width * pixelBytes
+                    memcpy(
+                        to + rowStart,
+                        from + rowStart + columnWriteIndex * pixelBytes,
+                        olderColumns * pixelBytes
+                    )
+                    memcpy(
+                        to + rowStart + olderColumns * pixelBytes,
+                        from + rowStart,
+                        columnWriteIndex * pixelBytes
+                    )
+                }
             }
         }
-    }
-
-    private static func makeRGBCGImage(
-        pixels: [UInt8],
-        width: Int,
-        height: Int,
-        colorSpace: CGColorSpace
-    ) -> CGImage? {
-        var copied = pixels
-        return copied.withUnsafeMutableBytes { rawBuffer in
-            guard let base = rawBuffer.baseAddress else { return nil }
-            let context = CGContext(
-                data: base,
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bytesPerRow: width * 4,
-                space: colorSpace,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            )
-            return context?.makeImage()
-        }
-    }
-
-    private static func fallbackImage() -> CGImage {
-        makeRGBCGImage(
-            pixels: [0, 0, 0, 255],
-            width: 1,
-            height: 1,
-            colorSpace: CGColorSpaceCreateDeviceRGB()
+        // Only invalid dimensions can make this nil, and these are constants.
+        return CGImage(
+            width: width,
+            height: displayHeight,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: width * pixelBytes,
+            space: rgbColorSpace,
+            // Core Animation's native layout. In any other, it re-renders and
+            // color-converts every frame on the main thread before showing it.
+            bitmapInfo: [.byteOrder32Little, CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue)],
+            provider: CGDataProvider(data: data as CFData)!,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
         )!
     }
 }

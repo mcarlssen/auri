@@ -144,6 +144,14 @@ enum AudioInputSource: String, CaseIterable, Identifiable, Codable {
 final class AppSettings: ObservableObject {
     static let shared = AppSettings()
 
+    /// BirdNET V3.0 scores run higher than V2.4's. In labeled recordings, 50% now gives
+    /// the precision that 35% gave before, so a threshold saved for V2.4 moves up once.
+    static func savedConfidenceThreshold(in defaults: UserDefaults) -> Double {
+        if let saved = defaults.object(forKey: "confidenceThresholdV3") as? Double { return saved }
+        guard let old = defaults.object(forKey: "confidenceThreshold") as? Double else { return 0.5 }
+        return max(old, min(0.8, old + 0.15))
+    }
+
     @Published var confidenceThreshold: Double {
         didSet { save() }
     }
@@ -318,7 +326,7 @@ final class AppSettings: ObservableObject {
     @Published var spectrogramMinFrequency: Double {
         didSet {
             if spectrogramMinFrequency >= spectrogramMaxFrequency {
-                spectrogramMaxFrequency = min(20_000, spectrogramMinFrequency + 100)
+                spectrogramMaxFrequency = min(16_000, spectrogramMinFrequency + 100)
             }
             save()
         }
@@ -362,7 +370,7 @@ final class AppSettings: ObservableObject {
     private let defaults = UserDefaults.standard
 
     private init() {
-        confidenceThreshold = defaults.object(forKey: "confidenceThreshold") as? Double ?? 0.35
+        confidenceThreshold = Self.savedConfidenceThreshold(in: defaults)
         autoGainEnabled = defaults.object(forKey: "autoGainEnabled") as? Bool ?? true
         detectionOverlap = DetectionOverlap(
             rawValue: defaults.string(forKey: "detectionOverlap") ?? ""
@@ -406,7 +414,7 @@ final class AppSettings: ObservableObject {
             rawValue: defaults.string(forKey: "spectrogramFrequencyScale") ?? ""
         ) ?? .mel
         spectrogramMinFrequency = defaults.object(forKey: "spectrogramMinFrequency") as? Double ?? 100
-        spectrogramMaxFrequency = defaults.object(forKey: "spectrogramMaxFrequency") as? Double ?? 15_000
+        spectrogramMaxFrequency = min(16_000, defaults.object(forKey: "spectrogramMaxFrequency") as? Double ?? 15_000)
         suppressedCounts = defaults.dictionary(forKey: "suppressedCounts") as? [String: Int] ?? [:]
         recentClearedAt = defaults.object(forKey: "recentClearedAt") as? Date ?? Date()
     }
@@ -449,7 +457,7 @@ final class AppSettings: ObservableObject {
     }
 
     private func save() {
-        defaults.set(confidenceThreshold, forKey: "confidenceThreshold")
+        defaults.set(confidenceThreshold, forKey: "confidenceThresholdV3")
         defaults.set(autoGainEnabled, forKey: "autoGainEnabled")
         defaults.set(detectionOverlap.rawValue, forKey: "detectionOverlap")
         defaults.set(corroborationEnabled, forKey: "corroborationEnabled")

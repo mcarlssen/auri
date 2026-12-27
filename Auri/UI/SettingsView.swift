@@ -126,7 +126,7 @@ struct SettingsView: View {
                         Text("Spectrogram max frequency: \(Int(settings.spectrogramMaxFrequency)) Hz")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Slider(value: $settings.spectrogramMaxFrequency, in: 500...20_000, step: 100)
+                        Slider(value: $settings.spectrogramMaxFrequency, in: 500...16_000, step: 100)
                     }
                     .onChange(of: settings.spectrogramMaxFrequency) { _, _ in
                         viewModel.reconfigureSpectrogram()
@@ -194,7 +194,7 @@ struct SettingsView: View {
                         }
                     }
 
-                    Text("Auto-gain normalizes quiet input toward a level BirdNET expects. Without Merlin's metadata model, try a 25–40% threshold or use the suggested value after a minute of listening.")
+                    Text("Auto-gain normalizes quiet input toward a level BirdNET expects. Try a 40–60% threshold or use the suggested value after a minute of listening.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
 
@@ -290,13 +290,12 @@ struct SettingsView: View {
                         manualCoordinateText: manualCoordinateText,
                         location: locationProvider.lastKnownLocation,
                         authorizationStatus: locationProvider.authorizationStatus,
-                        regionalLabel: viewModel.regionalLabel,
-                        hasEBirdKey: !settings.resolvedEBirdApiKey.isEmpty
+                        regionalLabel: viewModel.regionalLabel
                     )
 
                     SecureField("eBird API key", text: $settings.eBirdApiKey)
 
-                    Text("BirdNET's audio model does not accept location input. When enabled, Auri uses your location (detected or entered manually) and eBird regional checklists to filter out-of-range false positives — from both saved detections and the live model output. A species not expected in your area is hidden unless it scores at least \(Int(BirdDetectionViewModel.unusualSpeciesConfidenceFloor * 100))% confidence; expected species are unaffected. Regional filtering needs a free API key from ebird.org/api/keygen — without one it has no effect.")
+                    Text("Auri knows which species to expect at your location in each week of the year. A species not expected here is hidden, from saved detections and the live model output, unless it scores at least \(Int(BirdDetectionViewModel.unusualSpeciesConfidenceFloor * 100))% confidence. This works offline. The free eBird key from ebird.org/api/keygen only adds recent sightings nearby and links to eBird.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
 

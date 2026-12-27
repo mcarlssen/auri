@@ -20,7 +20,7 @@ mkdir -p "$HOME/Library/Application Support/Auri"
 cp "$DIR/recognition-history.json" "$HOME/Library/Application Support/Auri/"
 # Threshold 0 records the top 10 species of every window: months of detections in minutes.
 for kv in "debugLogging -bool true" "startListeningAtLogin -bool true" "audioInputSource -string blackhole" \
-          "confidenceThreshold -float 0" "detectionOverlap -string threeQuarters" "notificationsEnabled -bool false" "listenStatsExpanded -bool true"; do
+          "confidenceThresholdV3 -float 0" "detectionOverlap -string threeQuarters" "notificationsEnabled -bool false" "listenStatsExpanded -bool true"; do
   # shellcheck disable=SC2086
   defaults write com.x38.auri $kv
 done

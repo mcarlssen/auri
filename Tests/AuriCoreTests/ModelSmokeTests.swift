@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreML
 import Foundation
 import XCTest
@@ -42,7 +43,7 @@ final class ModelSmokeTests: XCTestCase {
 
     private func modelURL() -> URL? {
         repoRoot()?
-            .appendingPathComponent("Auri/Resources/BirdNet/audio-model-fp16.mlpackage")
+            .appendingPathComponent("Auri/Resources/BirdNet/audio-model.mlpackage")
     }
 
     private func labelsURL() -> URL? {
@@ -106,8 +107,7 @@ final class ModelSmokeTests: XCTestCase {
             samples: samples, featureName: shared.inputName
         )
         let output = try shared.model.prediction(from: provider)
-        guard let name = output.featureNames.first,
-              let scores = output.featureValue(for: name)?.multiArrayValue else {
+        guard let scores = output.featureValue(for: BirdNetCoreMLRecognizer.scoresFeatureName)?.multiArrayValue else {
             XCTFail("model produced no output feature")
             return []
         }
@@ -143,10 +143,10 @@ final class ModelSmokeTests: XCTestCase {
         // Defensive: only assert the window size when a multiArray constraint is present.
         if let constraint = description?.multiArrayConstraint {
             let shape = constraint.shape.map { $0.intValue }
-            // BirdNET consumes a fixed 3 s window at 48 kHz => 144_000 samples.
+            // BirdNET consumes a fixed 3 s window at 32 kHz => 96_000 samples.
             XCTAssertEqual(
                 shape.last, BirdNetCoreMLRecognizer.windowSamples,
-                "model input last dimension should equal windowSamples (144_000)"
+                "model input last dimension should equal windowSamples (96_000)"
             )
         }
     }
@@ -160,13 +160,32 @@ final class ModelSmokeTests: XCTestCase {
             samples: silence, featureName: shared.inputName
         )
         let output = try shared.model.prediction(from: provider)
-        guard let name = output.featureNames.first,
-              let scores = output.featureValue(for: name)?.multiArrayValue else {
+        guard let scores = output.featureValue(for: BirdNetCoreMLRecognizer.scoresFeatureName)?.multiArrayValue else {
             XCTFail("model produced no output feature")
             return
         }
         let labels = try BirdNetCoreMLRecognizer.loadSpeciesLabels(from: shared.labelsURL)
         XCTAssertEqual(labels.count, scores.count, "label count must equal model output score count")
+    }
+
+    func testSpeciesIDsAreUnique() throws {
+        let labels = try sharedModel().labels.filter { !$0.isIgnored }
+        XCTAssertEqual(Set(labels.map(\.id)).count, labels.count, "two species would share one history")
+    }
+
+    /// Three seconds of a Wood Thrush, from Chronister et al. 2021 (CC0, zenodo.org/records/4656848).
+    func testRecognizesARealBird() throws {
+        let shared = try sharedModel()
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "wood-thrush", withExtension: "wav", subdirectory: "Fixtures"))
+        let file = try AVAudioFile(forReading: url)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)))
+        try file.read(into: buffer)
+        var samples = Array(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength)))
+        XCTAssertEqual(samples.count, BirdNetCoreMLRecognizer.windowSamples)
+        AudioWindowNormalizer.applyAutoGain(to: &samples, enabled: true)
+        let best = try XCTUnwrap(topPredictions(samples, shared: shared, limit: 1).first)
+        XCTAssertEqual(shared.labels[best.index].commonName, "Wood Thrush")
+        XCTAssertGreaterThan(best.score, 0.7)
     }
 
     func testSilenceProducesNoConfidentDetection() throws {
@@ -192,7 +211,7 @@ final class ModelSmokeTests: XCTestCase {
         let shared = try sharedModel()
         let chirp = linearSweep(
             from: 2_000, to: 8_000, amplitude: 0.5,
-            count: BirdNetCoreMLRecognizer.windowSamples, sampleRate: 48_000
+            count: BirdNetCoreMLRecognizer.windowSamples, sampleRate: 32_000
         )
 
         let first = try topPredictions(chirp, shared: shared, limit: 5)
@@ -209,7 +228,7 @@ final class ModelSmokeTests: XCTestCase {
     func testFullPipelineShape() throws {
         let shared = try sharedModel()
 
-        // Chirp captured at 44.1 kHz; 144_000 * 44_100 / 48_000 = 132_300 samples.
+        // Chirp captured at 44.1 kHz; 96_000 * 44_100 / 32_000 = 132_300 samples.
         let sourceRate = 44_100
         let sourceCount = BirdNetCoreMLRecognizer.windowSamples * sourceRate / BirdNetCoreMLRecognizer.modelSampleRate
         XCTAssertEqual(sourceCount, 132_300)

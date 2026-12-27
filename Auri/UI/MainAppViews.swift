@@ -225,6 +225,16 @@ enum DetectionListMode: String {
     case timeline
 }
 
+/// Re-reads values that change on their own (the meter, "how long ago") once a
+/// second, without re-rendering the screen around them.
+private struct EverySecond<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in content() }
+    }
+}
+
 /// Fill bar for the live input level. A separate view so meter updates re-render
 /// only this, not the screen around it.
 struct LiveLevelBar: View {
@@ -250,9 +260,14 @@ struct LiveSpectrogramView: View {
     @ObservedObject var feed: LiveAudioFeed
     let detections: [BirdDetection]
     let highlightedBirdId: Int?
+    let onVisibilityChange: (Bool) -> Void
 
     var body: some View {
-        SpectrogramView(snapshot: feed.spectrogram, markers: markers)
+        SpectrogramView(
+            snapshot: feed.spectrogram,
+            markers: markers,
+            onVisibilityChange: onVisibilityChange
+        )
     }
 
     private var markers: [SpectrogramView.Marker] {
@@ -310,10 +325,9 @@ struct ListenView: View {
             LiveSpectrogramView(
                 feed: audioHandler.live,
                 detections: viewModel.detections,
-                highlightedBirdId: highlightedBirdId
+                highlightedBirdId: highlightedBirdId,
+                onVisibilityChange: { [audioHandler] in audioHandler.setSpectrogramVisible($0) }
             )
-            .onAppear { audioHandler.setSpectrogramVisible(true) }
-            .onDisappear { audioHandler.setSpectrogramVisible(false) }
 
             levelMeter
 
@@ -333,15 +347,17 @@ struct ListenView: View {
 
             DisclosureGroup(isExpanded: $statsExpanded) {
                 VStack(alignment: .leading, spacing: 8) {
-                    AudioStatsView(stats: viewModel.meterStats)
-                    InferenceStatsView(stats: viewModel.recognitionStats, isListening: viewModel.isListening)
+                    EverySecond { AudioStatsView(stats: audioHandler.live.meterStats) }
+                    EverySecond {
+                        InferenceStatsView(stats: viewModel.recognitionStats, isListening: viewModel.isListening)
+                    }
                     Text("\(viewModel.recognitionStats.belowThresholdCount) detections below the \(Int(settings.confidenceThreshold * 100))% threshold")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 .padding(.top, 8)
             } label: {
-                disclosureLabel("Advanced stats", summary: statsSummary)
+                EverySecond { disclosureLabel("Advanced stats", summary: statsSummary) }
             }
 
             DisclosureGroup(isExpanded: $debugExpanded) {
@@ -480,15 +496,20 @@ struct ListenView: View {
             Text("Level")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
             LiveLevelBar(feed: audioHandler.live, tint: viewModel.isListening ? .green : .secondary)
                 .frame(height: 5)
-            Text(String(format: "%.0f dB", viewModel.meterStats.peakDB))
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .frame(width: 48, alignment: .trailing)
+            EverySecond {
+                Text(String(format: "%.0f dB", audioHandler.live.meterStats.peakDB))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 48, alignment: .trailing)
+                    .accessibilityLabel(
+                        String(format: "Input level %.0f decibels peak", audioHandler.live.meterStats.peakDB)
+                    )
+            }
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(String(format: "Input level %.0f decibels peak", viewModel.meterStats.peakDB))
+        .accessibilityElement(children: .combine)
     }
 
     private var sensitivityControl: some View {

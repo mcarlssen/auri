@@ -42,7 +42,7 @@ final class MemoryWatchdogTests: XCTestCase {
     }
 
     private static var modelURL: URL? {
-        repoRoot()?.appendingPathComponent("Auri/Resources/BirdNet/audio-model-fp16.mlpackage")
+        repoRoot()?.appendingPathComponent("Auri/Resources/BirdNet/audio-model.mlpackage")
     }
 
     // MARK: - Model loading (once for the whole test class)
