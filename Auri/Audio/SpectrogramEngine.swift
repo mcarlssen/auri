@@ -111,7 +111,7 @@ final class SpectrogramEngine {
     /// Fixed until the display settings change, so it isn't recomputed per column.
     private var displayRowForBin: [Int] = []
     private var column: [Float]
-    /// Opaque RGBA pixels, one image row per frequency row. Columns form a ring:
+    /// Opaque BGRA pixels, one image row per frequency row. Columns form a ring:
     /// the next one to overwrite (`columnWriteIndex`) is also the oldest shown.
     private var pixelRing: [UInt32]
     private static let blankPixel = pixel(shade: 0)
@@ -119,7 +119,7 @@ final class SpectrogramEngine {
     private var columnsFilled = 0
     private var totalColumnsWritten: UInt64 = 0
     private var version: UInt64 = 0
-    private let rgbColorSpace = CGColorSpaceCreateDeviceRGB()
+    private let rgbColorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
 
     init(configuration: SpectrogramConfiguration) {
         self.sampleRate = configuration.sampleRate
@@ -323,7 +323,6 @@ final class SpectrogramEngine {
         max(0, min(1, (db - minDB) / (maxDB - minDB)))
     }
 
-    /// Same bytes as (shade, shade, shade, 255) on every Mac: all are little-endian.
     private static func pixel(shade: UInt8) -> UInt32 {
         UInt32(shade) * 0x0001_0101 | 0xFF00_0000
     }
@@ -379,7 +378,9 @@ final class SpectrogramEngine {
             bitsPerPixel: 32,
             bytesPerRow: width * pixelBytes,
             space: rgbColorSpace,
-            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+            // Core Animation's native layout. In any other, it re-renders and
+            // color-converts every frame on the main thread before showing it.
+            bitmapInfo: [.byteOrder32Little, CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue)],
             provider: CGDataProvider(data: data as CFData)!,
             decode: nil,
             shouldInterpolate: false,
