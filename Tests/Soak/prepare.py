@@ -26,10 +26,15 @@ patch(
     """        await loadSpeciesWhenReady()
         setvbuf(stdout, nil, _IOLBF, 0)
         startListening()
-        let stall = Double(ProcessInfo.processInfo.environment["SOAK_STALL_SECONDS"] ?? "0") ?? 0
+        // Signals from soak.sh: freeze the main thread, or balloon past the memory limit.
         Task.detached {
-            try? await Task.sleep(nanoseconds: 60_000_000_000)
-            if stall > 0 { await MainActor.run { print("[Soak] stall begin"); Thread.sleep(forTimeInterval: stall); print("[Soak] stall end") } }
+            while !FileManager.default.fileExists(atPath: "/tmp/soak-stall") { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+            await MainActor.run { print("[Soak] stall begin"); Thread.sleep(forTimeInterval: 60); print("[Soak] stall end") }
+            while !FileManager.default.fileExists(atPath: "/tmp/soak-balloon") { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+            let size = Int(ProcessInfo.processInfo.physicalMemory / 10 * 3)
+            memset(UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 16384), 1, size)
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
+            await MainActor.run { print("[Soak] listeningAfterBalloon=\\(self.isListening)") }
         }
         Task.detached {
             while true {
