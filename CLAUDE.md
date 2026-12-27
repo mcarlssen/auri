@@ -24,3 +24,11 @@ run `codegraph init` once and it auto-syncs on save.
 Xcode project: `Auri.xcodeproj`. The app builds on macOS via Xcode; there is
 no Swift toolchain on Linux web containers, so compilation is verified by CI
 (the PR build check), not in-session.
+
+## Rule: live audio must use bounded memory
+
+Never hand per-buffer or per-window audio data to the main actor with a bare
+`Task { @MainActor in … }` or `DispatchQueue.main.async`. Each one is an
+unbounded queue: when the UI is slower than the audio, it fills RAM and can take
+down macOS. Use `LatestValueMailbox` (`Auri/Core/MemoryBounds.swift`). Views that
+observe `LiveAudioFeed` must stay small, because it updates up to 60 times a second.

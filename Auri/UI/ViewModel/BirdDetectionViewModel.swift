@@ -3,49 +3,6 @@ import CoreLocation
 import Foundation
 import UserNotifications
 
-private actor RecognitionSerialQueue {
-    private var latestWindow: (data: Data, sampleRate: Int)?
-    private var worker: Task<Void, Never>?
-    private(set) var skippedWindows: UInt64 = 0
-
-    func enqueue(
-        data: Data,
-        sampleRate: Int,
-        handler: @escaping @Sendable (Data, Int) async -> Void
-    ) {
-        if latestWindow != nil, worker != nil {
-            skippedWindows += 1
-        }
-        latestWindow = (data, sampleRate)
-        startWorkerIfNeeded(handler: handler)
-    }
-
-    func resetMetrics() {
-        skippedWindows = 0
-    }
-
-    func cancel() {
-        worker?.cancel()
-        worker = nil
-        latestWindow = nil
-    }
-
-    private func startWorkerIfNeeded(handler: @escaping @Sendable (Data, Int) async -> Void) {
-        guard worker == nil else { return }
-        worker = Task {
-            while !Task.isCancelled {
-                guard let window = latestWindow else { break }
-                latestWindow = nil
-                await handler(window.data, window.sampleRate)
-            }
-            worker = nil
-            if latestWindow != nil {
-                startWorkerIfNeeded(handler: handler)
-            }
-        }
-    }
-}
-
 @MainActor
 final class BirdDetectionViewModel: ObservableObject {
     enum FileAnalysisState: Equatable {
@@ -106,7 +63,8 @@ final class BirdDetectionViewModel: ObservableObject {
     private var corroborator = DetectionCorroborator(
         horizonSeconds: BirdDetectionViewModel.corroborationHorizonSeconds
     )
-    private let recognitionQueue = RecognitionSerialQueue()
+    /// Backpressure for live inference: one window in flight, one waiting.
+    private let recognitionMailbox = LatestValueMailbox<(data: Data, sampleRate: Int)>()
     private var runtimeTask: Task<Void, Never>?
     private var fileAnalysisTask: Task<Void, Never>?
     private var hasBootstrapped = false
@@ -157,16 +115,12 @@ final class BirdDetectionViewModel: ObservableObject {
         LaunchAtLoginManager.sync(with: settings.launchAtLogin)
         settings.recordingEnabled = settings.startListeningAtLogin
         await recognizer.start()
-        // Backpressure lives in RecognitionSerialQueue, which holds at most the
-        // latest pending window. Gating enqueues on isCriticallyBehind here was
-        // worse than useless: skippedWindows only ever grows, so after three
-        // lifetime skips the gate started dropping windows forever.
-        audioHandler.onWindowReady = { [weak self] data, sampleRate in
+        // Don't gate this on isCriticallyBehind or a skip count: the mailbox
+        // already sheds load, and a lifetime counter would latch the gate shut.
+        audioHandler.onWindowReady = { [weak self, recognitionMailbox] data, sampleRate in
             guard let self else { return }
-            Task { @MainActor in
-                await self.recognitionQueue.enqueue(data: data, sampleRate: sampleRate) { data, sampleRate in
-                    await self.performRecognition(data: data, sampleRate: sampleRate)
-                }
+            recognitionMailbox.post((data, sampleRate)) { window in
+                await self.performRecognition(data: window.data, sampleRate: window.sampleRate)
             }
         }
         audioHandler.refreshPermissionStatus()
@@ -190,7 +144,6 @@ final class BirdDetectionViewModel: ObservableObject {
         runtimeTask = nil
         fileAnalysisTask?.cancel()
         fileAnalysisTask = nil
-        Task { await recognitionQueue.cancel() }
         audioHandler.stop()
         historyStore.flush()
         Task { await recognizer.stop() }
@@ -198,9 +151,9 @@ final class BirdDetectionViewModel: ObservableObject {
 
     func refreshRuntime() async {
         modelState = await recognizer.currentState()
-        audioLevel = audioHandler.level
-        meterStats = audioHandler.meterStats
-        recognitionStats.silentWindowsSkipped = audioHandler.silentWindowsSkipped
+        audioLevel = audioHandler.live.level
+        meterStats = audioHandler.live.meterStats
+        recognitionStats.silentWindowsSkipped = audioHandler.live.silentWindowsSkipped
 
         switch modelState {
         case .stopped:
@@ -262,7 +215,7 @@ final class BirdDetectionViewModel: ObservableObject {
     func startListening() {
         settings.recordingEnabled = true
         Task {
-            await recognitionQueue.resetMetrics()
+            recognitionMailbox.resetReplacedCount()
             confidenceEstimator.reset()
             corroborator.reset()
             recognitionStats = RecognitionPipelineStats()
@@ -709,12 +662,12 @@ final class BirdDetectionViewModel: ObservableObject {
                     recordedAny = true
                 }
             }
-            recognitionStats.skippedWindows = await recognitionQueue.skippedWindows
+            recognitionStats.skippedWindows = recognitionMailbox.replacedCount
             return recordedAny
         } catch {
             if Task.isCancelled { return false }
             statusMessage = error.localizedDescription
-            recognitionStats.skippedWindows = await recognitionQueue.skippedWindows
+            recognitionStats.skippedWindows = recognitionMailbox.replacedCount
             return false
         }
     }

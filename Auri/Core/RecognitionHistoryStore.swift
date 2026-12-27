@@ -44,7 +44,12 @@ enum HistorySortOption: String, CaseIterable, Identifiable {
 
 @MainActor
 final class RecognitionHistoryStore: ObservableObject {
-    @Published private(set) var entries: [BirdDetection] = []
+    @Published private(set) var entries: [BirdDetection] = [] {
+        didSet { lifetimeCounts = nil }
+    }
+    /// Per-species totals behind `lifetimeCount(for:)`. Every visible card asks on
+    /// every render, so scanning all entries each time gets slower as history grows.
+    private var lifetimeCounts: [Int: Int]?
 
     private let maxEntries = 5_000
     private let fileURL: URL
@@ -171,7 +176,12 @@ final class RecognitionHistoryStore: ObservableObject {
     /// badge derives from this being 1, so it stays consistent as entries are
     /// confirmed or rejected.
     func lifetimeCount(for birdId: Int) -> Int {
-        entries.filter { $0.birdId == birdId && $0.verification != .rejected }.count
+        if lifetimeCounts == nil {
+            lifetimeCounts = entries.reduce(into: [:]) { counts, entry in
+                if entry.verification != .rejected { counts[entry.birdId, default: 0] += 1 }
+            }
+        }
+        return lifetimeCounts?[birdId] ?? 0
     }
 
     /// How many of a species' entries the user has explicitly confirmed vs.

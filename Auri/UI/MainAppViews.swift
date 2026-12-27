@@ -137,6 +137,7 @@ enum ListenState: Equatable {
     case paused
     case starting
     case micDenied
+    case memoryLimit
     case modelFailed(String)
 
     var label: String {
@@ -145,6 +146,7 @@ enum ListenState: Equatable {
         case .paused: return "Paused"
         case .starting: return "Starting…"
         case .micDenied: return "Microphone access denied"
+        case .memoryLimit: return "Stopped — memory limit reached"
         case .modelFailed: return "Model failed to load"
         }
     }
@@ -154,7 +156,7 @@ enum ListenState: Equatable {
         case .listening: return .green
         case .paused: return .secondary
         case .starting: return .yellow
-        case .micDenied, .modelFailed: return .red
+        case .micDenied, .memoryLimit, .modelFailed: return .red
         }
     }
 
@@ -168,6 +170,9 @@ enum ListenState: Equatable {
         }
         if viewModel.modelState == .loading {
             return .starting
+        }
+        if viewModel.audioHandler.stoppedForMemory {
+            return .memoryLimit
         }
         return viewModel.isListening ? .listening : .paused
     }
@@ -220,6 +225,52 @@ enum DetectionListMode: String {
     case timeline
 }
 
+/// Fill bar for the live input level. A separate view so meter updates re-render
+/// only this, not the screen around it.
+struct LiveLevelBar: View {
+    @ObservedObject var feed: LiveAudioFeed
+    let tint: Color
+
+    var body: some View {
+        Capsule()
+            .fill(.quaternary)
+            .overlay(alignment: .leading) {
+                GeometryReader { proxy in
+                    Capsule()
+                        .fill(tint)
+                        .frame(width: proxy.size.width * CGFloat(min(1, max(0, feed.level))))
+                }
+            }
+    }
+}
+
+/// The scrolling spectrogram plus detection markers. A separate view so new
+/// frames re-render only this, not the detection cards beside it.
+struct LiveSpectrogramView: View {
+    @ObservedObject var feed: LiveAudioFeed
+    let detections: [BirdDetection]
+    let highlightedBirdId: Int?
+
+    var body: some View {
+        SpectrogramView(snapshot: feed.spectrogram, markers: markers)
+    }
+
+    private var markers: [SpectrogramView.Marker] {
+        let history = TimeInterval(feed.spectrogram?.historySeconds ?? SpectrogramEngine.historySeconds)
+        let cutoff = Date().addingTimeInterval(-history)
+        return detections
+            .filter { $0.source == .live && $0.timestamp >= cutoff }
+            .map {
+                SpectrogramView.Marker(
+                    id: $0.id,
+                    timestamp: $0.timestamp,
+                    label: $0.birdName,
+                    isHighlighted: highlightedBirdId == $0.birdId
+                )
+            }
+    }
+}
+
 struct ListenView: View {
     @ObservedObject var viewModel: BirdDetectionViewModel
     @ObservedObject private var audioHandler: AudioHandler
@@ -256,9 +307,13 @@ struct ListenView: View {
         VStack(alignment: .leading, spacing: 12) {
             ListenStatusPill(viewModel: viewModel)
 
-            SpectrogramView(snapshot: audioHandler.spectrogram, markers: spectrogramMarkers)
-                .onAppear { audioHandler.setSpectrogramVisible(true) }
-                .onDisappear { audioHandler.setSpectrogramVisible(false) }
+            LiveSpectrogramView(
+                feed: audioHandler.live,
+                detections: viewModel.detections,
+                highlightedBirdId: highlightedBirdId
+            )
+            .onAppear { audioHandler.setSpectrogramVisible(true) }
+            .onDisappear { audioHandler.setSpectrogramVisible(false) }
 
             levelMeter
 
@@ -382,21 +437,6 @@ struct ListenView: View {
         }
     }
 
-    private var spectrogramMarkers: [SpectrogramView.Marker] {
-        let history = TimeInterval(audioHandler.spectrogram?.historySeconds ?? SpectrogramEngine.historySeconds)
-        let cutoff = Date().addingTimeInterval(-history)
-        return viewModel.detections
-            .filter { $0.source == .live && $0.timestamp >= cutoff }
-            .map {
-                SpectrogramView.Marker(
-                    id: $0.id,
-                    timestamp: $0.timestamp,
-                    label: $0.birdName,
-                    isHighlighted: highlightedBirdId == $0.birdId
-                )
-            }
-    }
-
     private func disclosureLabel(_ title: String, summary: String) -> some View {
         HStack {
             Text(title)
@@ -440,16 +480,8 @@ struct ListenView: View {
             Text("Level")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Capsule()
-                .fill(.quaternary)
+            LiveLevelBar(feed: audioHandler.live, tint: viewModel.isListening ? .green : .secondary)
                 .frame(height: 5)
-                .overlay(alignment: .leading) {
-                    GeometryReader { proxy in
-                        Capsule()
-                            .fill(viewModel.isListening ? Color.green : Color.secondary)
-                            .frame(width: proxy.size.width * CGFloat(min(1, max(0, audioHandler.level))))
-                    }
-                }
             Text(String(format: "%.0f dB", viewModel.meterStats.peakDB))
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)

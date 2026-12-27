@@ -20,26 +20,46 @@ private final class AudioCaptureDelegate: NSObject, AVCaptureAudioDataOutputSamp
     }
 }
 
+/// Signal data that changes many times per second. Kept off `AudioHandler` so only
+/// the small views that draw it re-render at that rate; observing it from a
+/// screen-level view rebuilds the whole screen up to 60 times a second.
+final class LiveAudioFeed: ObservableObject {
+    @Published fileprivate(set) var level: Float = 0
+    @Published fileprivate(set) var meterStats = AudioMeterStats()
+    @Published fileprivate(set) var spectrogram: SpectrogramEngine.Snapshot?
+    @Published fileprivate(set) var silentWindowsSkipped: UInt64 = 0
+}
+
 final class AudioHandler: ObservableObject {
+    let live = LiveAudioFeed()
     @Published private(set) var isRunning = false
-    @Published private(set) var level: Float = 0
-    @Published private(set) var meterStats = AudioMeterStats()
-    @Published private(set) var spectrogram: SpectrogramEngine.Snapshot?
+    /// Set when `MemoryFuse` ended the last capture; cleared by the next start.
+    @Published private(set) var stoppedForMemory = false
     @Published private(set) var permissionGranted = false
     @Published private(set) var lastError: String?
 
     var onWindowReady: ((Data, Int) -> Void)?
-    var onSpectrogramSnapshot: ((SpectrogramEngine.Snapshot) -> Void)?
 
     private let session = AVCaptureSession()
     private let audioOutput = AVCaptureAudioDataOutput()
     private let captureDelegate = AudioCaptureDelegate()
-    private let captureQueue = DispatchQueue(label: "com.x38.auri.capture")
+    // Like every audio queue here, this never goes idle while listening, so drain
+    // autoreleased buffers after each work item rather than "eventually".
+    private let captureQueue = DispatchQueue(
+        label: "com.x38.auri.capture",
+        autoreleaseFrequency: .workItem
+    )
     private let processingQueue = DispatchQueue(
         label: "com.x38.auri.audio-processing",
         qos: .userInitiated
     )
-    private let spectrogramQueue = DispatchQueue(label: "com.x38.auri.spectrogram")
+    private let spectrogramQueue = DispatchQueue(
+        label: "com.x38.auri.spectrogram",
+        autoreleaseFrequency: .workItem
+    )
+    // Every per-buffer hand-off to the main actor goes through a mailbox.
+    private let meterMailbox = LatestValueMailbox<(stats: AudioMeterStats, silentSkipped: UInt64)>()
+    private let spectrogramMailbox = LatestValueMailbox<SpectrogramEngine.Snapshot>()
     private var spectrogramEngine: SpectrogramEngine
     private var spectrogramConfiguration: SpectrogramConfiguration?
 
@@ -55,8 +75,6 @@ final class AudioHandler: ObservableObject {
     // `handle`); reconfigured from the main actor exactly like the silence gate
     // and `windowAccumulator`, no separate locking.
     private var noiseReducer = NoiseReducer()
-    private var lastPublishedSilentSkipCount: UInt64 = 0
-    @Published private(set) var silentWindowsSkipped: UInt64 = 0
     private var bufferCount: UInt64 = 0
     private var lastBufferReceivedAt = Date.distantPast
     private var lastSpectrogramPublish = Date.distantPast
@@ -80,6 +98,9 @@ final class AudioHandler: ObservableObject {
     private let maxProcessingBacklog = 6
     private let processingBacklogLock = NSLock()
     private var loggedPassthrough = false
+    // Touched only on `captureQueue` while capturing; reset by `start`.
+    private var lastMemoryCheck = Date.distantPast
+    private var memoryFuseBlown = false
 
     private struct CaptureKey: Equatable {
         let deviceUID: String
@@ -96,7 +117,7 @@ final class AudioHandler: ObservableObject {
         guard configuration != spectrogramConfiguration else { return }
         let rebuildAnalysis = configuration.requiresAnalysisRebuild(comparedTo: spectrogramConfiguration)
         spectrogramConfiguration = configuration
-        spectrogram = nil
+        live.spectrogram = nil
 
         spectrogramQueue.sync { [weak self] in
             guard let self else { return }
@@ -322,12 +343,13 @@ final class AudioHandler: ObservableObject {
             cutoffHz: settings.noiseReductionCutoffHz
         )
         windowAccumulator.resetSilentCount()
-        lastPublishedSilentSkipCount = 0
-        silentWindowsSkipped = 0
+        live.silentWindowsSkipped = 0
+        memoryFuseBlown = false
+        stoppedForMemory = false
         AudioLog("Target format sr=\(Int(targetFormat.sampleRate)) ch=\(Int(targetFormat.channelCount))")
 
         captureDelegate.onSampleBuffer = { [weak self] sampleBuffer in
-            guard let self else { return }
+            guard let self, !self.isOverMemoryLimit() else { return }
             // Count queued buffers at enqueue time, on the capture callback. The
             // processing queue is serial, so counting inside the work item can
             // never observe a backlog above 1 — if processing falls behind, the
@@ -376,9 +398,9 @@ final class AudioHandler: ObservableObject {
         converterInputKey = nil
         isRunning = false
         activeCaptureKey = nil
-        level = 0
-        meterStats = AudioMeterStats()
-        spectrogram = nil
+        live.level = 0
+        live.meterStats = AudioMeterStats()
+        live.spectrogram = nil
         stopSpectrogramPublishTimer()
         spectrogramQueue.sync { [weak self] in
             guard let self else { return }
@@ -386,6 +408,22 @@ final class AudioHandler: ObservableObject {
             self.resetSpectrogramPublishState()
         }
         bufferCount = 0
+    }
+
+    /// Last line of defense against a leak this code doesn't know about. Once the
+    /// fuse blows, buffers are dropped right here on the capture queue, so growth
+    /// stops even if the main thread is too busy to run `stop()`.
+    private func isOverMemoryLimit() -> Bool {
+        let now = Date()
+        guard !memoryFuseBlown, now.timeIntervalSince(lastMemoryCheck) >= 1 else { return memoryFuseBlown }
+        lastMemoryCheck = now
+        guard MemoryFuse.isBlown else { return false }
+        memoryFuseBlown = true
+        Task { @MainActor in
+            self.stop()
+            self.stoppedForMemory = true
+        }
+        return true
     }
 
     static func availableDevices() -> [AVCaptureDevice] {
@@ -439,12 +477,6 @@ final class AudioHandler: ObservableObject {
         while let window = windowAccumulator.nextWindow() {
             onWindowReady?(window, BirdNetCoreMLRecognizer.modelSampleRate)
         }
-
-        let skipped = windowAccumulator.silentWindowsSkipped
-        if skipped != lastPublishedSilentSkipCount {
-            lastPublishedSilentSkipCount = skipped
-            Task { @MainActor in self.silentWindowsSkipped = skipped }
-        }
     }
 
     private func applyInputGain(to samples: inout [Float]) {
@@ -473,9 +505,10 @@ final class AudioHandler: ObservableObject {
                 buffersReceived: bufferCount,
                 isReceiving: isReceiving
             )
-            Task { @MainActor in
-                self.level = min(1, stats.rms * 12)
-                self.meterStats = stats
+            meterMailbox.post((stats, windowAccumulator.silentWindowsSkipped)) { [live] update in
+                live.level = min(1, update.stats.rms * 12)
+                live.meterStats = update.stats
+                live.silentWindowsSkipped = update.silentSkipped
             }
         }
     }
@@ -547,13 +580,8 @@ final class AudioHandler: ObservableObject {
         let now = Date()
         let shouldThrottle = hasPublishedSpectrogram
             && now.timeIntervalSince(lastSpectrogramPublish) < 1.0 / 60.0
-        if shouldThrottle {
-            let delay = max(0.001, (1.0 / 60.0) - now.timeIntervalSince(lastSpectrogramPublish))
-            spectrogramQueue.asyncAfter(deadline: .now() + delay) { [weak self] in
-                self?.publishSpectrogramSnapshotIfNeeded()
-            }
-            return
-        }
+        // The publish timer picks up anything skipped here.
+        if shouldThrottle { return }
         publishSpectrogramSnapshot()
     }
 
@@ -571,11 +599,7 @@ final class AudioHandler: ObservableObject {
         // AudioLog(
         //     "Spectrogram publish gen=\(generation) filled=\(spectrogramEngine.filledColumnCount) version=\(snapshot.version)"
         // )
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.spectrogram = snapshot
-            self.onSpectrogramSnapshot?(snapshot)
-        }
+        spectrogramMailbox.post(snapshot) { [live] in live.spectrogram = $0 }
 
         spectrogramLock.lock()
         let hasPending = !spectrogramPendingSamples.isEmpty

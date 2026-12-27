@@ -19,6 +19,7 @@ let package = Package(
                 "Core/DailyDigestBuilder.swift",
                 "Core/ConfidenceRollingEstimator.swift",
                 "Core/IgnoreList.swift",
+                "Core/MemoryBounds.swift",
                 "Core/RecognitionHistoryStore.swift",
                 "Core/RecognitionLogger.swift",
                 "Models/Bird.swift",
