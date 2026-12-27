@@ -110,8 +110,12 @@ final class SpectrogramEngine {
     /// Display row for each FFT bin, or -1 when it's outside the shown range.
     /// Fixed until the display settings change, so it isn't recomputed per column.
     private var displayRowForBin: [Int] = []
+    /// Low rows are narrower than an FFT bin, so some get no bin of their own.
+    /// They show the nearest one instead of a black line.
+    private var gapRows: [(row: Int, bin: Int)] = []
     private var column: [Float]
-    /// Opaque BGRA pixels, one image row per frequency row. Columns form a ring:
+    /// Opaque BGRA pixels, one image row per frequency row, highest frequency first
+    /// because an image's first row is its top. Columns form a ring:
     /// the next one to overwrite (`columnWriteIndex`) is also the oldest shown.
     private var pixelRing: [UInt32]
     private static let blankPixel = pixel(shade: 0)
@@ -295,6 +299,7 @@ final class SpectrogramEngine {
         for (bin, row) in displayRowForBin.enumerated() where row >= 0 {
             column[row] = max(column[row], normalizedPower(powerSpectrum[bin]))
         }
+        for gap in gapRows { column[gap.row] = normalizedPower(powerSpectrum[gap.bin]) }
 
         normalizeColumnPeak(&column)
         storeColumn()
@@ -308,6 +313,13 @@ final class SpectrogramEngine {
             let frequency = Float(bin) * nyquist / Float(binCount)
             guard frequency >= minFrequency, frequency <= displayMaxFrequency else { return -1 }
             return displayBinIndex(for: frequency, maxFrequency: displayMaxFrequency)
+        }
+        let filled = Set(displayRowForBin)
+        gapRows = (0..<displayHeight).filter { !filled.contains($0) }.map { row in
+            let frequency = frequencyScale.frequency(
+                atPosition: Float(row) / Float(displayHeight - 1), minHz: minFrequency, maxHz: displayMaxFrequency
+            )
+            return (row, min(binCount - 1, Int((frequency / nyquist * Float(binCount)).rounded())))
         }
     }
 
@@ -329,7 +341,7 @@ final class SpectrogramEngine {
 
     private func storeColumn() {
         for row in 0..<displayHeight {
-            pixelRing[row * displayWidth + columnWriteIndex] =
+            pixelRing[(displayHeight - 1 - row) * displayWidth + columnWriteIndex] =
                 Self.pixel(shade: UInt8(clamping: Int(column[row] * 255)))
         }
         columnWriteIndex = (columnWriteIndex + 1) % displayWidth
