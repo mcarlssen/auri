@@ -116,7 +116,13 @@ struct DetectionGroup: Identifiable {
     /// Members newest-first; guaranteed non-empty.
     let detections: [BirdDetection]
 
-    var id: UUID { representative.id }
+    /// Which run of this species this is, counted from the oldest.
+    var run = 0
+
+    /// Must not depend on the members: a card whose identity changes with each
+    /// detection is torn down and rebuilt every time, and AppKit never frees the
+    /// observation records of the discarded buttons (~3.5 KB per detection).
+    var id: String { "\(representative.birdId)-\(run)" }
 
     /// The newest member — drives name, rarity, and the displayed timestamp.
     var representative: BirdDetection { detections[0] }
@@ -165,6 +171,12 @@ struct DetectionGroup: Identifiable {
             }
         }
         if !run.isEmpty { groups.append(DetectionGroup(detections: run)) }
+        var runsBySpecies: [Int: Int] = [:]
+        for index in groups.indices.reversed() {
+            let birdId = groups[index].representative.birdId
+            groups[index].run = runsBySpecies[birdId, default: 0]
+            runsBySpecies[birdId, default: 0] += 1
+        }
         return groups
     }
 }

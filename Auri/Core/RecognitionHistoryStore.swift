@@ -54,6 +54,13 @@ final class RecognitionHistoryStore: ObservableObject {
     private let maxEntries = 5_000
     private let fileURL: URL
     private var pendingSave: Task<Void, Never>?
+    /// Serial, so an older snapshot can never overwrite a newer one. Encoding
+    /// 5,000 entries is too slow to do on the main thread every few seconds.
+    private let writeQueue = DispatchQueue(
+        label: "com.x38.auri.history-write",
+        qos: .utility,
+        autoreleaseFrequency: .workItem
+    )
     private static let saveDebounceNanoseconds: UInt64 = 2_000_000_000
 
     init(directory: URL? = nil) {
@@ -106,10 +113,12 @@ final class RecognitionHistoryStore: ObservableObject {
 
     /// Write any pending changes immediately; call before the app terminates.
     func flush() {
-        guard pendingSave != nil else { return }
-        pendingSave?.cancel()
-        pendingSave = nil
-        writeToDisk()
+        if pendingSave != nil {
+            pendingSave?.cancel()
+            pendingSave = nil
+            writeToDisk()
+        }
+        writeQueue.sync {}
     }
 
     func entries(forBirdId birdId: Int) -> [BirdDetection] {
@@ -244,9 +253,10 @@ final class RecognitionHistoryStore: ObservableObject {
     }
 
     /// Serializing 5k pretty-printed entries per detection is wasteful during a
-    /// burst of recognitions; coalesce writes behind a short debounce instead.
+    /// burst of recognitions, so changes share one save. A pending save is never
+    /// postponed: under constant song that would put it off indefinitely.
     private func scheduleSave() {
-        pendingSave?.cancel()
+        guard pendingSave == nil else { return }
         pendingSave = Task { [weak self] in
             try? await Task.sleep(nanoseconds: Self.saveDebounceNanoseconds)
             guard !Task.isCancelled, let self else { return }
@@ -256,10 +266,12 @@ final class RecognitionHistoryStore: ObservableObject {
     }
 
     private func writeToDisk() {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let data = try? encoder.encode(entries) else { return }
-        try? data.write(to: fileURL, options: .atomic)
+        writeQueue.async { [entries, fileURL] in
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            guard let data = try? encoder.encode(entries) else { return }
+            try? data.write(to: fileURL, options: .atomic)
+        }
     }
 }

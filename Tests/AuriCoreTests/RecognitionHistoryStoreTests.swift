@@ -85,6 +85,21 @@ final class RecognitionHistoryStoreTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
     }
 
+    /// Detections arriving faster than the save delay must not postpone the save.
+    func testConstantDetectionsStillSave() async throws {
+        let dir = makeTempDirectory()
+        defer { removeIfNeeded(dir) }
+        let store = RecognitionHistoryStore(directory: dir)
+
+        for _ in 0..<20 {
+            store.append(make())
+            try await Task.sleep(nanoseconds: 250_000_000)
+        }
+
+        // 5 s of appends every 0.25 s, with no gap as long as the 2 s delay.
+        XCTAssertTrue(FileManager.default.fileExists(atPath: historyFileURL(in: dir).path))
+    }
+
     // MARK: - Cap
 
     func testAppendCapsEntriesAndKeepsNewestFirst() {

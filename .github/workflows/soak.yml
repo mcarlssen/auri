@@ -1,0 +1,78 @@
+# Runs the real app on live (virtual-microphone) audio and tracks its memory.
+name: Soak
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        default: "20"
+
+permissions:
+  contents: read
+
+jobs:
+  soak:
+    runs-on: macos-15
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: old, ref: 0180035ffa8f35df4582c42fb8b8f07e8ee20106, limit: 0 }
+          - { name: new, ref: "", limit: 1 }
+    name: ${{ matrix.name }}
+    env:
+      MINUTES: ${{ inputs.minutes || '10' }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: harness }
+      - uses: actions/checkout@v4
+        with: { path: app, ref: "${{ matrix.ref || github.sha }}" }
+      - name: Virtual microphone
+        run: |
+          brew install --quiet blackhole-2ch switchaudio-osx
+          sudo killall coreaudiod
+          sleep 3
+      - name: Build
+        run: |
+          mkdir out
+          python3 harness/Tests/Soak/prepare.py app out
+          xcodebuild -quiet -project app/Auri.xcodeproj -scheme Auri -configuration Release \
+            -derivedDataPath build CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="-" DEVELOPMENT_TEAM="" build
+      - name: Soak
+        run: bash harness/Tests/Soak/soak.sh build/Build/Products/Release/Auri.app out "$MINUTES" ${{ matrix.limit }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: soak-${{ matrix.name }}
+          path: |
+            out/*.csv
+            out/*.txt
+            out/*.log
+            out/*.png
+
+  profile:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Virtual microphone
+        run: |
+          brew install --quiet blackhole-2ch switchaudio-osx
+          sudo killall coreaudiod
+          sleep 3
+      - name: Build
+        run: |
+          mkdir out
+          python3 Tests/Soak/prepare.py . out
+          xcodebuild -quiet -project Auri.xcodeproj -scheme Auri -configuration Release \
+            -derivedDataPath build CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="-" DEVELOPMENT_TEAM="" build
+      - name: Profile
+        run: bash Tests/Soak/profile.sh build/Build/Products/Release/Auri.app out
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: profile
+          path: |
+            out/*.txt
+            out/*.log
