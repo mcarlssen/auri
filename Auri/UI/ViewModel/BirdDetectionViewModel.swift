@@ -14,10 +14,8 @@ final class BirdDetectionViewModel: ObservableObject {
 
     @Published private(set) var detections: [BirdDetection] = []
     @Published private(set) var modelState: BirdNetCoreMLRecognizer.State = .stopped
-    @Published private(set) var audioLevel: Float = 0
     @Published private(set) var statusMessage: String = "Starting…"
     @Published private(set) var species: [Bird] = []
-    @Published private(set) var meterStats = AudioMeterStats()
     @Published private(set) var recognitionStats = RecognitionPipelineStats()
     @Published private(set) var fileAnalysisState: FileAnalysisState = .idle
     @Published private(set) var regionalLabel: String?
@@ -150,27 +148,34 @@ final class BirdDetectionViewModel: ObservableObject {
     }
 
     func refreshRuntime() async {
-        modelState = await recognizer.currentState()
-        audioLevel = audioHandler.live.level
-        meterStats = audioHandler.live.meterStats
-        recognitionStats.silentWindowsSkipped = audioHandler.live.silentWindowsSkipped
+        update(\.modelState, to: await recognizer.currentState())
+        update(\.recognitionStats.silentWindowsSkipped, to: audioHandler.live.silentWindowsSkipped)
 
         switch modelState {
         case .stopped:
-            statusMessage = "Model stopped"
+            update(\.statusMessage, to: "Model stopped")
         case .loading:
-            statusMessage = "Loading BirdNET…"
+            update(\.statusMessage, to: "Loading BirdNET…")
         case .ready:
             if audioHandler.isRunning {
-                statusMessage = "Listening"
+                update(\.statusMessage, to: "Listening")
             } else if case .running = fileAnalysisState {
                 break
             } else {
-                statusMessage = "Ready"
+                update(\.statusMessage, to: "Ready")
             }
         case .failed(let message):
-            statusMessage = message
+            update(\.statusMessage, to: message)
         }
+    }
+
+    /// Assigning a `@Published` property re-renders every screen even when the value
+    /// is the same, so code that runs every second must assign only real changes.
+    private func update<Value: Equatable>(
+        _ keyPath: ReferenceWritableKeyPath<BirdDetectionViewModel, Value>,
+        to value: Value
+    ) {
+        if self[keyPath: keyPath] != value { self[keyPath: keyPath] = value }
     }
 
     func reloadModel() {
@@ -242,21 +247,20 @@ final class BirdDetectionViewModel: ObservableObject {
 
         fileAnalysisTask = Task {
             do {
-                let samples = try AudioFileLoader.loadSamples(from: url)
                 let hopSamples = AudioFileLoader.windowSamples / 2
-                let windows = AudioFileLoader.windows(from: samples, hopSamples: hopSamples)
-                guard !windows.isEmpty else {
-                    fileAnalysisState = .failed("Audio file is empty.")
-                    fileAnalysisTask = nil
-                    await refreshRuntime()
-                    return
-                }
+                // Opening can scan the whole file, so keep it off the main actor.
+                let reader = try await Task.detached {
+                    try AudioFileWindowReader(url: url, hopSamples: hopSamples)
+                }.value
 
+                var windowsProcessed = 0
                 var detectionsFound = 0
-                for (index, window) in windows.enumerated() {
+                while let pcmData = try await reader.nextWindow() {
                     try Task.checkCancellation()
-                    let pcmData = AudioFileLoader.pcmData(from: window)
-                    let offsetSeconds = AudioFileLoader.offsetSeconds(forWindowIndex: index, hopSamples: hopSamples)
+                    let offsetSeconds = AudioFileLoader.offsetSeconds(
+                        forWindowIndex: windowsProcessed,
+                        hopSamples: hopSamples
+                    )
                     if await performRecognition(
                         data: pcmData,
                         sampleRate: AudioFileLoader.modelSampleRate,
@@ -268,20 +272,24 @@ final class BirdDetectionViewModel: ObservableObject {
                         detectionsFound += 1
                     }
 
-                    let progress = Double(index + 1) / Double(windows.count)
+                    windowsProcessed += 1
+                    let progress = await reader.progress
+                    try Task.checkCancellation()
                     fileAnalysisState = .running(
                         fileName: fileName,
                         progress: progress,
-                        windowsProcessed: index + 1,
+                        windowsProcessed: windowsProcessed,
                         detectionsFound: detectionsFound
                     )
                 }
 
-                fileAnalysisState = .completed(
-                    fileName: fileName,
-                    windowsProcessed: windows.count,
-                    detectionsFound: detectionsFound
-                )
+                fileAnalysisState = windowsProcessed == 0
+                    ? .failed("Audio file is empty.")
+                    : .completed(
+                        fileName: fileName,
+                        windowsProcessed: windowsProcessed,
+                        detectionsFound: detectionsFound
+                    )
             } catch is CancellationError {
                 fileAnalysisState = .idle
             } catch {
@@ -555,7 +563,7 @@ final class BirdDetectionViewModel: ObservableObject {
         let changed = regionalLabel != snapshot.regionLabel
             || regionalInRegionScientificNames.count != snapshot.inRegionScientificNames.count
             || regionalKnownScientificNames.count != snapshot.knownScientificNames.count
-        regionalLabel = snapshot.regionLabel
+        update(\.regionalLabel, to: snapshot.regionLabel)
         regionalInRegionScientificNames = snapshot.inRegionScientificNames
         regionalKnownScientificNames = snapshot.knownScientificNames
         if changed {

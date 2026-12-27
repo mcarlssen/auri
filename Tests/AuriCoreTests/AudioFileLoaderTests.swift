@@ -1,55 +1,104 @@
+import AVFoundation
 import XCTest
 @testable import AuriCore
 
-/// Pure-static coverage for `AudioFileLoader`. `loadSamples(from:)` needs an
-/// actual audio file on disk and is intentionally not covered here.
 final class AudioFileLoaderTests: XCTestCase {
 
-    // MARK: - windows(from:hopSamples:)
+    // MARK: - AudioFileWindowReader
 
-    func testWindowsEmptyInputReturnsNoWindows() {
-        XCTAssertEqual(AudioFileLoader.windows(from: []), [])
+    private let window = AudioFileLoader.windowSamples
+
+    /// Writes `samples` as Float32 WAV, then reads every window back.
+    private func windows(
+        from samples: [Float],
+        sampleRate: Double = 48_000,
+        channels: AVAudioChannelCount = 1,
+        hopSamples: Int = AudioFileLoader.windowSamples
+    ) async throws -> [[Float]] {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: channels))
+        try autoreleasepool {
+            let file = try AVAudioFile(forWriting: url, settings: format.settings)
+            guard !samples.isEmpty else { return }
+            let buffer = try XCTUnwrap(
+                AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count))
+            )
+            buffer.frameLength = buffer.frameCapacity
+            for channel in 0..<Int(channels) {
+                samples.withUnsafeBufferPointer {
+                    buffer.floatChannelData![channel].update(from: $0.baseAddress!, count: samples.count)
+                }
+            }
+            try file.write(from: buffer)
+        }
+
+        let reader = try AudioFileWindowReader(url: url, hopSamples: hopSamples)
+        var result: [[Float]] = []
+        while let data = try await reader.nextWindow() {
+            result.append(data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) })
+        }
+        let progress = await reader.progress
+        XCTAssertEqual(progress, 1)
+        return result
     }
 
-    func testWindowsFewerThanWindowSamplesZeroPadsWithPrefixIntact() {
-        let samples: [Float] = [1, 2, 3]
-        let result = AudioFileLoader.windows(from: samples)
+    /// Distinct values that Float32 holds exactly, inside ±1.
+    private func ramp(_ count: Int) -> [Float] {
+        (0..<count).map { Float($0) / 1_048_576 }
+    }
+
+    func testWindowsEmptyInputReturnsNoWindows() async throws {
+        let result = try await windows(from: [])
+        XCTAssertEqual(result, [])
+    }
+
+    func testWindowsFewerThanWindowSamplesZeroPadsWithPrefixIntact() async throws {
+        let samples: [Float] = [0.1, 0.2, 0.3]
+        let result = try await windows(from: samples)
 
         XCTAssertEqual(result.count, 1)
-        XCTAssertEqual(result[0].count, AudioFileLoader.windowSamples)
-        XCTAssertEqual(Array(result[0].prefix(3)), samples)
-        XCTAssertTrue(result[0].dropFirst(3).allSatisfy { $0 == 0 })
+        XCTAssertEqual(result.first, samples + [Float](repeating: 0, count: window - 3))
     }
 
-    func testWindowsExactWindowSizeReturnsSingleUnpaddedWindow() {
-        let samples = (0..<AudioFileLoader.windowSamples).map { Float($0) }
-        let result = AudioFileLoader.windows(from: samples)
-
-        XCTAssertEqual(result.count, 1)
-        XCTAssertEqual(result[0], samples)
+    func testWindowsExactWindowSizeReturnsSingleUnpaddedWindow() async throws {
+        let samples = ramp(window)
+        for hop in [window, window / 2] {
+            let result = try await windows(from: samples, hopSamples: hop)
+            XCTAssertEqual(result, [samples])
+        }
     }
 
-    func testWindowsOneExtraSampleWithFullHopProducesTwoWindowsSecondZeroPadded() {
-        let count = AudioFileLoader.windowSamples + 1
-        let samples = (0..<count).map { Float($0) }
-        let result = AudioFileLoader.windows(from: samples, hopSamples: AudioFileLoader.windowSamples)
+    func testWindowsOneExtraSampleWithFullHopProducesTwoWindowsSecondZeroPadded() async throws {
+        let samples = ramp(window + 1)
+        let result = try await windows(from: samples)
 
         XCTAssertEqual(result.count, 2)
-        XCTAssertEqual(result[0], Array(samples.prefix(AudioFileLoader.windowSamples)))
-        XCTAssertEqual(result[1].count, AudioFileLoader.windowSamples)
-        XCTAssertEqual(result[1].first, samples[AudioFileLoader.windowSamples])
-        XCTAssertTrue(result[1].dropFirst(1).allSatisfy { $0 == 0 })
+        XCTAssertEqual(result.first, Array(samples.prefix(window)))
+        XCTAssertEqual(result.last, [samples[window]] + [Float](repeating: 0, count: window - 1))
     }
 
-    func testWindowsOverlapWithHalfHopProducesThreeWindows() {
-        let count = AudioFileLoader.windowSamples * 2
-        let samples = (0..<count).map { Float($0) }
-        let hop = AudioFileLoader.windowSamples / 2
-
-        let result = AudioFileLoader.windows(from: samples, hopSamples: hop)
+    func testWindowsOverlapWithHalfHopProducesThreeWindows() async throws {
+        let samples = ramp(window * 2)
+        let result = try await windows(from: samples, hopSamples: window / 2)
 
         XCTAssertEqual(result.count, 3)
-        XCTAssertEqual(result[1].first, samples[72_000])
+        for (index, start) in [0, window / 2, window].enumerated() where index < result.count {
+            XCTAssertEqual(result[index], Array(samples[start..<start + window]))
+        }
+    }
+
+    /// 10 s of 44.1 kHz stereo: 48 kHz mono output, same length and same level.
+    func testResamplesAndDownmixes() async throws {
+        let samples = (0..<441_000).map { 0.5 * sinf(2 * .pi * 1_000 * Float($0) / 44_100) }
+        let result = try await windows(from: samples, sampleRate: 44_100, channels: 2)
+
+        // 480,000 samples is 3 full windows and a padded one.
+        XCTAssertEqual(result.count, 4)
+        let middle = try XCTUnwrap(result.dropFirst().first)
+        XCTAssertEqual(try XCTUnwrap(middle.max()), 0.5, accuracy: 0.02)
+        let crossings = zip(middle, middle.dropFirst()).filter { $0 < 0 && $1 >= 0 }.count
+        XCTAssertEqual(crossings, 3_000, accuracy: 2, "1 kHz for 3 s")
     }
 
     // MARK: - offsetSeconds(forWindowIndex:hopSamples:)
@@ -60,19 +109,5 @@ final class AudioFileLoaderTests: XCTestCase {
             4.5,
             accuracy: 1e-9
         )
-    }
-
-    // MARK: - pcmData(from:)
-
-    func testPCMDataRoundTripsThroughRawBytes() {
-        let samples: [Float] = [1.5, -2.25, 3.75, 0, -100.0]
-        let data = AudioFileLoader.pcmData(from: samples)
-
-        XCTAssertEqual(data.count, samples.count * MemoryLayout<Float>.size)
-
-        let roundTripped = data.withUnsafeBytes { raw -> [Float] in
-            Array(raw.bindMemory(to: Float.self))
-        }
-        XCTAssertEqual(roundTripped, samples)
     }
 }

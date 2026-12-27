@@ -19,91 +19,115 @@ enum AudioFileLoader {
     static let modelSampleRate = BirdNetCoreMLRecognizer.modelSampleRate
     static let windowSamples = BirdNetCoreMLRecognizer.windowSamples
 
-    /// Load an audio file, downmix to mono, resample to 48 kHz. `AVAudioConverter`
-    /// performs anti-aliased sample-rate conversion (a naive linear resample would
-    /// alias high-frequency energy into the analyzed band) and the channel downmix.
-    static func loadSamples(from url: URL) throws -> [Float] {
-        let file = try AVAudioFile(forReading: url)
+    static func offsetSeconds(forWindowIndex index: Int, hopSamples: Int) -> Double {
+        Double(index * hopSamples) / Double(modelSampleRate)
+    }
+}
+
+/// Reads an audio file as overlapping 3-second windows of 48 kHz mono Float32 PCM.
+///
+/// Decodes about a second at a time, so memory use doesn't depend on the length of
+/// the recording. (Decoding everything first took gigabytes for a 90-minute file.)
+actor AudioFileWindowReader {
+    private let file: AVAudioFile
+    private let converter: AVAudioConverter
+    private let input: AVAudioPCMBuffer
+    private let output: AVAudioPCMBuffer
+    private let hopSamples: Int
+    private var accumulator: WindowAccumulator
+    private var samplesDecoded = 0
+    private var windowsReturned = 0
+    private var reachedEnd = false
+
+    init(url: URL, hopSamples: Int) throws {
+        file = try AVAudioFile(forReading: url)
         let sourceFormat = file.processingFormat
+        guard sourceFormat.channelCount >= 1 else { throw AudioFileLoaderError.noChannels }
 
-        guard sourceFormat.channelCount >= 1 else {
-            throw AudioFileLoaderError.noChannels
-        }
-
-        let sourceFrameCount = AVAudioFrameCount(file.length)
-        guard sourceFrameCount > 0 else { return [] }
-        guard let sourceBuffer = AVAudioPCMBuffer(pcmFormat: sourceFormat, frameCapacity: sourceFrameCount) else {
-            throw AudioFileLoaderError.bufferAllocationFailed
-        }
-        try file.read(into: sourceBuffer)
-
-        // Destination: mono Float32 @ 48 kHz. AVAudioConverter handles both the
-        // rate conversion (with anti-alias filtering) and the channel downmix.
+        // AVAudioConverter does anti-aliased rate conversion (a naive linear resample
+        // would fold high-frequency energy into the analyzed band) and the downmix.
         guard let targetFormat = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
-            sampleRate: Double(modelSampleRate),
+            sampleRate: Double(AudioFileLoader.modelSampleRate),
             channels: 1,
             interleaved: false
         ), let converter = AVAudioConverter(from: sourceFormat, to: targetFormat) else {
             throw AudioFileLoaderError.noFloatData
         }
-
-        // Size the destination by the sample-rate ratio, with a small margin for
-        // the converter's internal latency.
-        let ratio = targetFormat.sampleRate / sourceFormat.sampleRate
-        let targetCapacity = AVAudioFrameCount((Double(sourceBuffer.frameLength) * ratio).rounded(.up)) + 1
-        guard let targetBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: targetCapacity) else {
+        guard let input = AVAudioPCMBuffer(
+            pcmFormat: sourceFormat,
+            frameCapacity: AVAudioFrameCount(max(1, sourceFormat.sampleRate))
+        ), let output = AVAudioPCMBuffer(
+            pcmFormat: targetFormat,
+            frameCapacity: AVAudioFrameCount(AudioFileLoader.modelSampleRate)
+        ) else {
             throw AudioFileLoaderError.bufferAllocationFailed
         }
+        self.converter = converter
+        self.input = input
+        self.output = output
+        self.hopSamples = max(1, min(hopSamples, AudioFileLoader.windowSamples))
+        accumulator = WindowAccumulator(
+            windowSampleCount: AudioFileLoader.windowSamples,
+            hopByteCount: self.hopSamples * MemoryLayout<Float>.size
+        )
+    }
 
-        // Feed the whole source buffer once, then report the input as drained.
-        var providedInput = false
+    /// Fraction of the file decoded so far, 0…1.
+    var progress: Double {
+        file.length > 0 ? min(1, Double(file.framePosition) / Double(file.length)) : 1
+    }
+
+    /// The next window, or nil at the end. The last one is zero-padded if needed.
+    func nextWindow() throws -> Data? {
+        while true {
+            if let window = accumulator.nextWindow() {
+                windowsReturned += 1
+                return window
+            }
+            if reachedEnd { return paddedLastWindow() }
+            try autoreleasepool { try decodeMore() }
+        }
+    }
+
+    /// Audio after the end of the last full window, or nil if every sample has
+    /// already been in one.
+    private func paddedLastWindow() -> Data? {
+        let windowSamples = AudioFileLoader.windowSamples
+        let samplesCovered = windowsReturned == 0 ? 0 : (windowsReturned - 1) * hopSamples + windowSamples
+        guard samplesDecoded > samplesCovered else { return nil }
+        let samplesBuffered = samplesDecoded - windowsReturned * hopSamples
+        accumulator.append(Data(count: (windowSamples - samplesBuffered) * MemoryLayout<Float>.size))
+        windowsReturned += 1
+        return accumulator.nextWindow()
+    }
+
+    private func decodeMore() throws {
+        var readError: Error?
         var conversionError: NSError?
-        let status = converter.convert(to: targetBuffer, error: &conversionError) { _, inputStatus in
-            if providedInput {
-                inputStatus.pointee = .noDataNow
-                return nil
+        let status = converter.convert(to: output, error: &conversionError) { [file, input] _, inputStatus in
+            do {
+                if file.framePosition < file.length {
+                    try file.read(into: input)
+                    if input.frameLength > 0 {
+                        inputStatus.pointee = .haveData
+                        return input
+                    }
+                }
+            } catch {
+                readError = error
             }
-            providedInput = true
-            inputStatus.pointee = .haveData
-            return sourceBuffer
+            inputStatus.pointee = .endOfStream
+            return nil
+        }
+        if let readError { throw readError }
+        guard status != .error, let samples = output.floatChannelData?[0] else {
+            throw (conversionError as Error?) ?? AudioFileLoaderError.noFloatData
         }
 
-        guard status != .error, conversionError == nil,
-              let channelData = targetBuffer.floatChannelData else {
-            throw AudioFileLoaderError.noFloatData
-        }
-
-        let frames = Int(targetBuffer.frameLength)
-        return Array(UnsafeBufferPointer(start: channelData[0], count: frames))
-    }
-
-    /// Split samples into 3-second windows. The last window is zero-padded if needed.
-    /// `hopSamples` controls overlap; defaults to non-overlapping windows.
-    static func windows(from samples: [Float], hopSamples: Int = windowSamples) -> [[Float]] {
-        guard !samples.isEmpty else { return [] }
-        let hop = max(1, min(hopSamples, windowSamples))
-        var result: [[Float]] = []
-        var offset = 0
-        while offset < samples.count {
-            var window = Array(samples[offset..<min(offset + windowSamples, samples.count)])
-            if window.count < windowSamples {
-                window += [Float](repeating: 0, count: windowSamples - window.count)
-            }
-            result.append(window)
-            if offset + windowSamples >= samples.count { break }
-            offset += hop
-        }
-        return result
-    }
-
-    static func offsetSeconds(forWindowIndex index: Int, hopSamples: Int) -> Double {
-        Double(index * hopSamples) / Double(modelSampleRate)
-    }
-
-    static func pcmData(from samples: [Float]) -> Data {
-        samples.withUnsafeBufferPointer { buffer in
-            Data(buffer: buffer)
-        }
+        let count = Int(output.frameLength)
+        accumulator.append(Data(bytes: samples, count: count * MemoryLayout<Float>.size))
+        samplesDecoded += count
+        reachedEnd = status == .endOfStream || count == 0
     }
 }

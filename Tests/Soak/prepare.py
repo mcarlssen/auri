@@ -48,6 +48,14 @@ patch(
             await MainActor.run { print("[Soak] listeningAfterBalloon=\\(self.isListening)") }
         }
         Task.detached {
+            while !FileManager.default.fileExists(atPath: "/tmp/soak-analyze") { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+            await MainActor.run { self.analyzeAudioFile(at: URL(fileURLWithPath: "/tmp/soak-long.wav")) }
+            for _ in 0..<30 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                await MainActor.run { print("[Soak] file \\(self.fileAnalysisState)") }
+            }
+        }
+        Task.detached {
             while true {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
                 let t = Date()

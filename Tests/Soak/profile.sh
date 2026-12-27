@@ -25,3 +25,19 @@ measure() { # <label>
 measure listen-tab
 touch /tmp/soak-heard; sleep 5; measure heard-tab
 touch /tmp/soak-minimized; sleep 5; measure minimized
+
+# File analysis: a 30-minute 44.1 kHz stereo recording.
+afconvert -f WAVE -d LEI16@44100 -c 2 "$DIR/birds.wav" /tmp/soak-short.wav
+python3 - <<'PY'
+import wave
+with wave.open("/tmp/soak-short.wav") as short, wave.open("/tmp/soak-long.wav", "wb") as long:
+    long.setparams(short.getparams())
+    frames = short.readframes(short.getnframes())
+    for _ in range(15): long.writeframesraw(frames)
+PY
+echo "Before file analysis: $(footprint "$PID" | grep -o 'phys_footprint:.*')"
+touch /tmp/soak-analyze
+sleep 35
+echo "After 30 s of analysis: $(footprint "$PID" | grep -o 'phys_footprint.*' | tr '\n' ' ')"
+grep 'Soak\] file' "$DIR/app.log" | tail -1
+echo "Longest main-thread stall during analysis: $(tail -40 "$DIR/app.log" | grep -o 'mainLagMs=.*' | cut -d= -f2 | sort -n | tail -1) ms"

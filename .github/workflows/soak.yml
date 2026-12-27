@@ -6,6 +6,9 @@ on:
     inputs:
       minutes:
         default: "20"
+      baseline:
+        description: Revision to compare CPU use with
+        default: main
 
 permissions:
   contents: read
@@ -54,8 +57,18 @@ jobs:
   profile:
     runs-on: macos-15
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: baseline, ref: "${{ inputs.baseline }}" }
+          - { name: new, ref: "" }
+    name: profile-${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
+        with: { path: harness }
+      - uses: actions/checkout@v4
+        with: { path: app, ref: "${{ matrix.ref || github.sha }}" }
       - name: Virtual microphone
         run: |
           brew install --quiet blackhole-2ch switchaudio-osx
@@ -64,15 +77,15 @@ jobs:
       - name: Build
         run: |
           mkdir out
-          python3 Tests/Soak/prepare.py . out
-          xcodebuild -quiet -project Auri.xcodeproj -scheme Auri -configuration Release \
+          python3 harness/Tests/Soak/prepare.py app out
+          xcodebuild -quiet -project app/Auri.xcodeproj -scheme Auri -configuration Release \
             -derivedDataPath build CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="-" DEVELOPMENT_TEAM="" build
       - name: Profile
-        run: bash Tests/Soak/profile.sh build/Build/Products/Release/Auri.app out
+        run: bash harness/Tests/Soak/profile.sh build/Build/Products/Release/Auri.app out
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: profile
+          name: profile-${{ matrix.name }}
           path: |
             out/*.txt
             out/*.log

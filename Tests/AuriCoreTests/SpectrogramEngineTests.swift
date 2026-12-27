@@ -214,4 +214,28 @@ final class SpectrogramEngineTests: XCTestCase {
             "4 kHz tone landed at row \(bestRow); expected ~\(expectedBin)"
         )
     }
+
+    /// The picture is a ring of columns; check the order after it has wrapped.
+    func testNewestColumnIsOnTheRightAfterTheRingWraps() throws {
+        let engine = makeEngine(hopSize: 1_024)
+        // 600 columns of 1 kHz, then 100 of 8 kHz, in a picture 512 columns wide.
+        // Quiet, so the peak isn't clipped to white; chunked, to stay under the backlog cap.
+        let lowTone = sine(frequency: 1_000, count: 300 * 1_024, sampleRate: 48_000, amplitude: 0.02)
+        _ = engine.ingest(samples: lowTone)
+        _ = engine.ingest(samples: lowTone)
+        _ = engine.ingest(samples: sine(frequency: 8_000, count: 100 * 1_024, sampleRate: 48_000, amplitude: 0.02))
+        XCTAssertEqual(engine.columnGeneration, 700)
+
+        let image = engine.makeSnapshot().cgImage
+        let data = try XCTUnwrap(image.dataProvider?.data) as Data
+        func brightestRow(x: Int) -> Int {
+            (0..<image.height).max { data[$0 * image.bytesPerRow + x * 4] < data[$1 * image.bytesPerRow + x * 4] }!
+        }
+        let low = brightestRow(x: 0)
+        let high = brightestRow(x: displayWidth - 1)
+        XCTAssertGreaterThan(high, low + 20)
+        for x in 0..<displayWidth {
+            XCTAssertEqual(brightestRow(x: x), x < displayWidth - 100 ? low : high, accuracy: 1, "column \(x)")
+        }
+    }
 }

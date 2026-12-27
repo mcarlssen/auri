@@ -12,6 +12,8 @@ struct SpectrogramView: View {
 
     let snapshot: SpectrogramEngine.Snapshot?
     var markers: [Marker] = []
+    /// Called when the picture becomes visible on screen, or stops being so.
+    var onVisibilityChange: (Bool) -> Void = { _ in }
 
     var body: some View {
         HStack(alignment: .top, spacing: 6) {
@@ -27,7 +29,7 @@ struct SpectrogramView: View {
     }
 
     private var spectrogramImage: some View {
-        SpectrogramImageHost(snapshot: snapshot)
+        SpectrogramImageHost(snapshot: snapshot, onVisibilityChange: onVisibilityChange)
             .frame(maxWidth: .infinity)
             .frame(height: 236)
             .clipped()
@@ -133,31 +135,66 @@ struct SpectrogramView: View {
 
 private struct SpectrogramImageHost: NSViewRepresentable {
     let snapshot: SpectrogramEngine.Snapshot?
+    let onVisibilityChange: (Bool) -> Void
 
-    func makeNSView(context: Context) -> NSImageView {
-        let view = NSImageView()
-        view.imageScaling = .scaleAxesIndependently
-        view.imageAlignment = .alignBottomRight
-        view.wantsLayer = true
-        view.layer?.masksToBounds = true
-        view.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.85).cgColor
-        // The image's pixel size is large; without lowering these priorities the
-        // view refuses to shrink to its SwiftUI frame and overflows the column.
-        view.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        view.setContentHuggingPriority(.defaultLow, for: .vertical)
-        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        view.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+    func makeNSView(context: Context) -> SpectrogramImageView {
+        let view = SpectrogramImageView()
+        view.onVisibilityChange = onVisibilityChange
         return view
     }
 
-    func updateNSView(_ nsView: NSImageView, context: Context) {
-        guard let snapshot else {
-            nsView.image = nil
-            return
+    func updateNSView(_ nsView: SpectrogramImageView, context: Context) {
+        nsView.image = snapshot?.cgImage
+    }
+}
+
+/// Hands each frame straight to the layer, so the GPU does the scaling. An
+/// `NSImageView` redraws and rescales the picture on the CPU for every frame.
+private final class SpectrogramImageView: NSView {
+    var onVisibilityChange: (Bool) -> Void = { _ in }
+    private var isShown = false
+
+    var image: CGImage? {
+        didSet { needsDisplay = true }
+    }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        layer?.contentsGravity = .resize
+        layer?.masksToBounds = true
+        layer?.backgroundColor = NSColor.black.withAlphaComponent(0.85).cgColor
+        layer?.contents = image
+    }
+
+    // A minimized or fully covered window keeps its views, so `onDisappear`
+    // never fires for it; only the window knows that nobody can see this.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self)
+        if let window {
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(reportVisibility),
+                name: NSWindow.didChangeOcclusionStateNotification,
+                object: window
+            )
         }
-        let size = NSSize(width: snapshot.width, height: snapshot.height)
-        let image = NSImage(cgImage: snapshot.cgImage, size: size)
-        image.isTemplate = false
-        nsView.image = image
+        reportVisibility()
+    }
+
+    @objc private func reportVisibility() {
+        let shown = window?.occlusionState.contains(.visible) ?? false
+        guard shown != isShown else { return }
+        isShown = shown
+        onVisibilityChange(shown)
     }
 }
