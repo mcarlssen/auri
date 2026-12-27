@@ -1,10 +1,10 @@
 #!/bin/bash
 # Runs a built Auri.app against looping bird audio and records its memory.
 # For disposable CI machines ONLY: it edits the TCC database and Auri's settings.
-# usage: soak.sh <Auri.app> <fixture-dir> <minutes> <expect-limit: 0|1>
+# usage: soak.sh <Auri.app> <fixture-dir> <minutes> <assert-fixes: 0|1>
 set -euo pipefail
 [ -n "${GITHUB_ACTIONS:-}" ] || { echo "CI only: this overwrites Auri's data and mic permissions"; exit 1; }
-APP=$1 DIR=$2 MINUTES=$3 EXPECT_LIMIT=$4
+APP=$1 DIR=$2 MINUTES=$3 ASSERT_FIXES=$4
 
 TCC="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
 sqlite3 "$TCC" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags) VALUES ('kTCCServiceMicrophone','com.x38.auri',0,2,4,1,'UNUSED',0);"
@@ -45,6 +45,9 @@ rm -f /tmp/soak-*
 START=$SECONDS
 echo "phase,seconds,footprint_mb,windowserver_mb,system_mb,cpu_pct,inferences,main_lag_ms" | tee "$DIR/memory.csv"
 sample_for $((MINUTES * 60)) listen 20
+HISTORY="$HOME/Library/Application Support/Auri/recognition-history.json"
+HISTORY_AGE=$(( $(date +%s) - $(stat -f %m "$HISTORY") ))
+echo "History file last saved ${HISTORY_AGE}s ago, during constant detections"
 screencapture -x "$DIR/screen.png" || true
 footprint "$PID" | head -40 | tee "$DIR/footprint.txt"
 leaks "$PID" > "$DIR/leaks.txt" 2>&1 || true
@@ -72,6 +75,9 @@ sample_for 25 over-limit 5
 grep '\[Soak\] \(balloon\|listening\)' "$LOG"
 screencapture -x "$DIR/after-limit.png" || true
 (( INFERENCES > MINUTES * 30 )) || { echo "::error::Auri was not analyzing audio"; tail -40 "$LOG"; exit 1; }
-if (( EXPECT_LIMIT )) && ! grep -q 'listeningAfterBalloon=false' "$LOG"; then
+if (( ASSERT_FIXES && HISTORY_AGE > 15 )); then
+  echo "::error::History was not saved during constant detections"; exit 1
+fi
+if (( ASSERT_FIXES )) && ! grep -q 'listeningAfterBalloon=false' "$LOG"; then
   echo "::error::The memory limit did not stop capture"; exit 1
 fi

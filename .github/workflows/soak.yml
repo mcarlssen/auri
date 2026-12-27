@@ -52,3 +52,29 @@ jobs:
             out/*.txt
             out/*.log
             out/*.png
+
+  profile:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Virtual microphone
+        run: |
+          brew install --quiet blackhole-2ch switchaudio-osx
+          sudo killall coreaudiod
+          sleep 3
+      - name: Build
+        run: |
+          mkdir out
+          python3 Tests/Soak/prepare.py . out
+          xcodebuild -quiet -project Auri.xcodeproj -scheme Auri -configuration Release \
+            -derivedDataPath build CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="-" DEVELOPMENT_TEAM="" build
+      - name: Profile
+        run: bash Tests/Soak/profile.sh build/Build/Products/Release/Auri.app out
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: profile
+          path: |
+            out/*.txt
+            out/*.log
