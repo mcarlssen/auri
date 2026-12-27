@@ -6,8 +6,6 @@ on:
     inputs:
       minutes:
         default: "20"
-  push:
-    branches: ["claude/adoring-cerf-4xz38h"]
 
 permissions:
   contents: read
