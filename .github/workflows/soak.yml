@@ -20,11 +20,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: old, ref: 0180035ffa8f35df4582c42fb8b8f07e8ee20106 }
-          - { name: new, ref: "" }
+          - { name: old, ref: 0180035ffa8f35df4582c42fb8b8f07e8ee20106, limit: 0 }
+          - { name: new, ref: "", limit: 1 }
     name: ${{ matrix.name }}
     env:
-      MINUTES: ${{ inputs.minutes || '20' }}
+      MINUTES: ${{ inputs.minutes || '10' }}
     steps:
       - uses: actions/checkout@v4
         with: { path: harness }
@@ -42,7 +42,7 @@ jobs:
           xcodebuild -quiet -project app/Auri.xcodeproj -scheme Auri -configuration Release \
             -derivedDataPath build CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="-" DEVELOPMENT_TEAM="" build
       - name: Soak
-        run: bash harness/Tests/Soak/soak.sh build/Build/Products/Release/Auri.app out "$MINUTES"
+        run: bash harness/Tests/Soak/soak.sh build/Build/Products/Release/Auri.app out "$MINUTES" ${{ matrix.limit }}
       - if: always()
         uses: actions/upload-artifact@v4
         with:

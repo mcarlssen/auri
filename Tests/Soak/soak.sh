@@ -1,10 +1,10 @@
 #!/bin/bash
 # Runs a built Auri.app against looping bird audio and records its memory.
 # For disposable CI machines ONLY: it edits the TCC database and Auri's settings.
-# usage: soak.sh <Auri.app> <fixture-dir> <minutes>
+# usage: soak.sh <Auri.app> <fixture-dir> <minutes> <expect-limit: 0|1>
 set -euo pipefail
 [ -n "${GITHUB_ACTIONS:-}" ] || { echo "CI only: this overwrites Auri's data and mic permissions"; exit 1; }
-APP=$1 DIR=$2 MINUTES=$3
+APP=$1 DIR=$2 MINUTES=$3 EXPECT_LIMIT=$4
 
 TCC="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
 sqlite3 "$TCC" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags) VALUES ('kTCCServiceMicrophone','com.x38.auri',0,2,4,1,'UNUSED',0);"
@@ -49,15 +49,29 @@ screencapture -x "$DIR/screen.png" || true
 footprint "$PID" | head -40 | tee "$DIR/footprint.txt"
 leaks "$PID" > "$DIR/leaks.txt" 2>&1 || true
 grep -E "leaks for|nodes malloced" "$DIR/leaks.txt" || true
-heap -s "$PID" 2>/dev/null | head -45 | tee "$DIR/heap.txt" || true
+heap -s "$PID" 2>/dev/null | head -60 | tee "$DIR/heap.txt" || true
 grep -c "makePCMBuffer failed\|Convert error" "$LOG" || true
 INFERENCES=$(grep -c 'inference finished' "$LOG")
 
+touch /tmp/soak-heard
+sample_for 300 heard-tab 20
+screencapture -x "$DIR/heard.png" || true
+touch /tmp/soak-minimized
+sample_for 300 minimized 20
+touch /tmp/soak-restored
+sleep 3
+pmset displaysleepnow
+sample_for 300 display-asleep 20
+caffeinate -u -t 5
+heap -s "$PID" 2>/dev/null | sed -n '/COUNT/,$p' | head -25 | tee "$DIR/heap-end.txt" || true
 touch /tmp/soak-stall
 sample_for 65 frozen 5
 sample_for 40 recovered 10
 touch /tmp/soak-balloon
-sleep 25
-grep '\[Soak\] listening' "$LOG"
+sample_for 25 over-limit 5
+grep '\[Soak\] \(balloon\|listening\)' "$LOG"
 screencapture -x "$DIR/after-limit.png" || true
 (( INFERENCES > MINUTES * 30 )) || { echo "::error::Auri was not analyzing audio"; tail -40 "$LOG"; exit 1; }
+if (( EXPECT_LIMIT )) && ! grep -q 'listeningAfterBalloon=false' "$LOG"; then
+  echo "::error::The memory limit did not stop capture"; exit 1
+fi

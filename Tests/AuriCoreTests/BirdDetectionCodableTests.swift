@@ -204,4 +204,21 @@ final class BirdDetectionCodableTests: XCTestCase {
         let group = DetectionGroup(detections: [detection(.unverified), detection(.unverified)])
         XCTAssertEqual(group.verification, .unverified)
     }
+
+    // MARK: - DetectionGroup identity
+
+    /// Cards keep their identity as detections arrive and as the 50-entry live
+    /// feed drops its oldest members; otherwise every detection leaks a card.
+    func testGroupIdentitySurvivesNewAndTrimmedMembers() {
+        func hit(_ birdId: Int) -> BirdDetection {
+            BirdDetection(birdName: "B\(birdId)", scientificName: "S\(birdId)", confidence: 0.9, birdId: birdId, inferenceMs: 1)
+        }
+        // Newest first: species 1, then 2, then an earlier run of 1.
+        let feed = [hit(1), hit(2), hit(1), hit(1)]
+        let before = DetectionGroup.grouped(feed).map(\.id)
+        XCTAssertEqual(Set(before).count, 3)
+
+        XCTAssertEqual(DetectionGroup.grouped([hit(1)] + feed).map(\.id), before)
+        XCTAssertEqual(DetectionGroup.grouped(Array(feed.dropLast())).map(\.id), before)
+    }
 }

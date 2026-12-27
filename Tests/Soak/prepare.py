@@ -28,11 +28,22 @@ patch(
         startListening()
         // Signals from soak.sh: freeze the main thread, or balloon past the memory limit.
         Task.detached {
-            while !FileManager.default.fileExists(atPath: "/tmp/soak-stall") { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+            func signal(_ name: String) async {
+                while !FileManager.default.fileExists(atPath: "/tmp/soak-" + name) { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+            }
+            await signal("heard")
+            await MainActor.run { self.selectedTab = .history }
+            await signal("minimized")
+            await MainActor.run { self.selectedTab = .monitor; NSApp.windows.first { $0.title == "Auri" }?.miniaturize(nil) }
+            await signal("restored")
+            await MainActor.run { NSApp.windows.first { $0.title == "Auri" }?.deminiaturize(nil) }
+            await signal("stall")
             await MainActor.run { print("[Soak] stall begin"); Thread.sleep(forTimeInterval: 60); print("[Soak] stall end") }
-            while !FileManager.default.fileExists(atPath: "/tmp/soak-balloon") { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+            await signal("balloon")
             let size = Int(ProcessInfo.processInfo.physicalMemory / 10 * 3)
-            memset(UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 16384), 1, size)
+            let balloon = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 16384)
+            memset_s(balloon, size, 1, size) // unlike memset, never optimized away
+            print("[Soak] balloon=\\(size / 1_048_576)MB byte=\\(balloon.load(fromByteOffset: size / 2, as: UInt8.self))")
             try? await Task.sleep(nanoseconds: 10_000_000_000)
             await MainActor.run { print("[Soak] listeningAfterBalloon=\\(self.isListening)") }
         }
