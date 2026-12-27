@@ -3,10 +3,10 @@ import XCTest
 
 final class SanityTests: XCTestCase {
     func testWindowSamples() {
-        XCTAssertEqual(BirdNetCoreMLRecognizer.windowSamples, 144_000)
+        XCTAssertEqual(BirdNetCoreMLRecognizer.windowSamples, 96_000)
     }
 
     func testModelSampleRate() {
-        XCTAssertEqual(BirdNetCoreMLRecognizer.modelSampleRate, 48_000)
+        XCTAssertEqual(BirdNetCoreMLRecognizer.modelSampleRate, 32_000)
     }
 }

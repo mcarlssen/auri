@@ -79,13 +79,15 @@ final class BirdDetectionViewModel: ObservableObject {
     /// Species heard this session (since last clear), for new-species detection.
     private var sessionSpeciesIDs: Set<Int> = []
 
-    /// Lowercased scientific names expected in the current region, mirrored from
-    /// `EBirdRegionalService` so detections and the live model-output feed can be
-    /// range-filtered synchronously on the main actor.
+    /// Lowercased scientific names the geo model expects here this week, kept on the
+    /// main actor so detections and the live model-output feed can be
+    /// range-filtered synchronously.
     private var regionalInRegionScientificNames: Set<String> = []
-    /// Lowercased scientific names the eBird taxonomy knows about. A name absent
+    /// Lowercased scientific names the geo model covers. A name absent
     /// here can't be classified in/out of region, so it is never filtered out.
     private var regionalKnownScientificNames: Set<String> = []
+    /// The place and week the two sets above were computed for.
+    private var rangeKey: [Int]?
 
     /// Throttle the expected-nearby recompute: it runs at most every 5 minutes,
     /// or immediately when the recorded-detection count changes (a newly heard
@@ -306,6 +308,7 @@ final class BirdDetectionViewModel: ObservableObject {
             RecognitionLogger.log("location filtering disabled", category: "Location")
             locationProvider.stop()
             regionalLabel = nil
+            rangeKey = nil
             regionalInRegionScientificNames = []
             regionalKnownScientificNames = []
             expectedNearby = []
@@ -555,25 +558,35 @@ final class BirdDetectionViewModel: ObservableObject {
     private func refreshRegionalDataIfNeeded() async {
         guard settings.locationFilteringEnabled else { return }
         guard let location = effectiveLocation else { return }
+        await refreshSpeciesRange(location: location)
         await EBirdRegionalService.shared.refreshIfNeeded(
             location: location,
             apiKey: settings.resolvedEBirdApiKey
         )
-        let snapshot = await EBirdRegionalService.shared.regionalSnapshot()
-        let changed = regionalLabel != snapshot.regionLabel
-            || regionalInRegionScientificNames.count != snapshot.inRegionScientificNames.count
-            || regionalKnownScientificNames.count != snapshot.knownScientificNames.count
-        update(\.regionalLabel, to: snapshot.regionLabel)
-        regionalInRegionScientificNames = snapshot.inRegionScientificNames
-        regionalKnownScientificNames = snapshot.knownScientificNames
-        if changed {
-            RecognitionLogger.log(
-                "regional data updated: region=\(snapshot.regionLabel ?? "none") " +
-                "inRegion=\(snapshot.inRegionScientificNames.count) taxonomy=\(snapshot.knownScientificNames.count)",
-                category: "Location"
-            )
-        }
+        update(\.regionalLabel, to: await EBirdRegionalService.shared.currentRegionLabel())
         await refreshExpectedNearbyIfNeeded()
+    }
+
+    /// Ask the geo model which species to expect here this week. It needs no network
+    /// and no eBird key, and runs again only after a move of ~10 km or a new week.
+    private func refreshSpeciesRange(location: CLLocation) async {
+        let place = location.coordinate
+        let now = Date()
+        let key = [Int((place.latitude * 10).rounded()), Int((place.longitude * 10).rounded()),
+                   BirdNetCoreMLRecognizer.geoWeek(of: now)]
+        guard key != rangeKey else { return }
+        do {
+            guard let range = try await recognizer.speciesRange(
+                latitude: place.latitude, longitude: place.longitude, date: now
+            ), settings.locationFilteringEnabled else { return }
+            rangeKey = key
+            regionalKnownScientificNames = range.known
+            regionalInRegionScientificNames = range.expected
+            RecognitionLogger.log("\(range.expected.count) of \(range.known.count) species expected here", category: "Location")
+        } catch {
+            rangeKey = key // Don't retry a broken model every second.
+            RecognitionLogger.log("species range failed: \(error.localizedDescription)", category: "Location")
+        }
     }
 
     /// Recompute the "heard nearby, not yet by you" list from the cached eBird
@@ -831,9 +844,9 @@ final class BirdDetectionViewModel: ObservableObject {
         return locationProvider.lastKnownLocation
     }
 
-    /// Where a species sits relative to the current region, judged from the eBird
-    /// snapshot. `.unknown` when filtering is off, region data hasn't loaded, or the
-    /// species isn't in the eBird taxonomy (so it can't be judged and isn't filtered).
+    /// Where a species sits relative to the current place and week, judged by the geo
+    /// model. `.unknown` when filtering is off, there's no location yet, or the geo
+    /// model doesn't cover the species (so it can't be judged and isn't filtered).
     private func regionStatus(scientificName: String) -> RegionStatus {
         guard settings.locationFilteringEnabled, !regionalKnownScientificNames.isEmpty else {
             return .unknown

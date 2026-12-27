@@ -11,7 +11,7 @@ final class AudioFileLoaderTests: XCTestCase {
     /// Writes `samples` as Float32 WAV, then reads every window back.
     private func windows(
         from samples: [Float],
-        sampleRate: Double = 48_000,
+        sampleRate: Double = Double(AudioFileLoader.modelSampleRate),
         channels: AVAudioChannelCount = 1,
         hopSamples: Int = AudioFileLoader.windowSamples
     ) async throws -> [[Float]] {
@@ -88,12 +88,12 @@ final class AudioFileLoaderTests: XCTestCase {
         }
     }
 
-    /// 10 s of 44.1 kHz stereo: 48 kHz mono output, same length and same level.
+    /// 10 s of 44.1 kHz stereo: 32 kHz mono output, same length and same level.
     func testResamplesAndDownmixes() async throws {
         let samples = (0..<441_000).map { 0.5 * sinf(2 * .pi * 1_000 * Float($0) / 44_100) }
         let result = try await windows(from: samples, sampleRate: 44_100, channels: 2)
 
-        // 480,000 samples is 3 full windows and a padded one.
+        // 320,000 samples is 3 full windows and a padded one.
         XCTAssertEqual(result.count, 4)
         let middle = try XCTUnwrap(result.dropFirst().first)
         XCTAssertEqual(try XCTUnwrap(middle.max()), 0.5, accuracy: 0.02)
@@ -105,7 +105,7 @@ final class AudioFileLoaderTests: XCTestCase {
 
     func testOffsetSecondsComputesFromIndexTimesHopOverSampleRate() {
         XCTAssertEqual(
-            AudioFileLoader.offsetSeconds(forWindowIndex: 3, hopSamples: 72_000),
+            AudioFileLoader.offsetSeconds(forWindowIndex: 3, hopSamples: 48_000),
             4.5,
             accuracy: 1e-9
         )

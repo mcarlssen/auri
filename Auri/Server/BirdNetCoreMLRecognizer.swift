@@ -14,7 +14,7 @@ actor BirdNetCoreMLRecognizer {
         case failed(String)
     }
 
-    static let modelSampleRate = 48_000
+    static let modelSampleRate = 32_000
     static let windowSamples = modelSampleRate * 3
 
     struct RecognitionCallResult: Sendable {
@@ -26,16 +26,21 @@ actor BirdNetCoreMLRecognizer {
     }
 
     static let maxResultsPerWindow = 10
+    static let scoresFeatureName = "predictions"
 
     struct SpeciesLabel: Sendable {
-        let raw: String
         let scientificName: String
         let commonName: String
         let id: Int
+        /// This species' position in the geo model's output; nil when it isn't covered.
+        let geoIndex: Int?
+        /// People, engines, music and other sounds that Auri doesn't report.
+        let isIgnored: Bool
     }
 
     private var state: State = .stopped
     private var model: MLModel?
+    private var geoModel: MLModel?
     private var inputFeatureName: String?
     private var speciesLabels: [SpeciesLabel] = []
     private var speciesCatalogEntries: [Bird] = []
@@ -57,7 +62,12 @@ actor BirdNetCoreMLRecognizer {
             let bundle = Bundle.main
             guard let modelURL = Self.resourceURL(
                 in: bundle,
-                name: "audio-model-fp16",
+                name: "audio-model",
+                ext: "mlpackage",
+                subdirectories: [nil, "BirdNet"]
+            ), let geoModelURL = Self.resourceURL(
+                in: bundle,
+                name: "geo-model",
                 ext: "mlpackage",
                 subdirectories: [nil, "BirdNet"]
             ) else {
@@ -92,10 +102,14 @@ actor BirdNetCoreMLRecognizer {
                 _ = try loadedModel.prediction(from: warmupProvider)
             }
 
+            // It runs once a week per place, so the CPU is plenty.
+            let geoConfig = MLModelConfiguration()
+            geoConfig.computeUnits = .cpuOnly
+            geoModel = try await Self.loadCompiledModel(source: geoModelURL, configuration: geoConfig)
             model = loadedModel
             inputFeatureName = inputName
             speciesLabels = labels
-            speciesCatalogEntries = labels.map {
+            speciesCatalogEntries = labels.filter { !$0.isIgnored }.map {
                 Bird(id: $0.id, commonName: $0.commonName, scientificName: $0.scientificName)
             }
             state = .ready
@@ -109,6 +123,7 @@ actor BirdNetCoreMLRecognizer {
 
     func stop() {
         model = nil
+        geoModel = nil
         inputFeatureName = nil
         speciesLabels = []
         speciesCatalogEntries = []
@@ -158,17 +173,15 @@ actor BirdNetCoreMLRecognizer {
         let predictions: [(index: Int, score: Double)] = try autoreleasepool {
             let provider = try makeReusedInputProvider(samples: samples, featureName: inputFeatureName)
             let output = try model.prediction(from: provider)
-            guard let outputName = output.featureNames.first,
-                  let value = output.featureValue(for: outputName),
-                  let scores = value.multiArrayValue else {
-                return []
+            guard let scores = output.featureValue(for: Self.scoresFeatureName)?.multiArrayValue else {
+                throw RecognizerError.invalidModel("Model has no \(Self.scoresFeatureName) output")
             }
             return Self.topPredictions(from: scores, limit: Self.maxResultsPerWindow)
         }
         let inferenceMs = Int((CFAbsoluteTimeGetCurrent() - started) * 1000)
         RecognizerLog("inference finished \(inferenceMs)ms")
         let detections = predictions.compactMap { prediction -> RecognitionResponse? in
-            guard let label = speciesLabels[safe: prediction.index] else { return nil }
+            guard let label = speciesLabels[safe: prediction.index], !label.isIgnored else { return nil }
             return RecognitionResponse(
                 bird: label.commonName,
                 id: label.id,
@@ -179,6 +192,40 @@ actor BirdNetCoreMLRecognizer {
             )
         }
         return RecognitionCallResult(detections: detections, inferenceMs: inferenceMs, autoGainDB: appliedAutoGainDB)
+    }
+
+    /// Lowercased scientific names of the species that the geo model covers, and of
+    /// those likely to be at a place around a date. Nil until the model is loaded.
+    func speciesRange(latitude: Double, longitude: Double, date: Date) throws -> (known: Set<String>, expected: Set<String>)? {
+        guard let geoModel else { return nil }
+        return try autoreleasepool {
+            let row = try MLMultiArray(shape: [1, 3], dataType: .float32)
+            for (index, value) in [latitude, longitude, Double(Self.geoWeek(of: date))].enumerated() {
+                row[index] = NSNumber(value: value)
+            }
+            let output = try geoModel.prediction(
+                from: MLDictionaryFeatureProvider(dictionary: ["input": MLFeatureValue(multiArray: row)])
+            )
+            guard let chances = output.featureValue(for: "probabilities")?.multiArrayValue else { return nil }
+            var known = Set<String>()
+            var expected = Set<String>()
+            for label in speciesLabels {
+                guard let index = label.geoIndex, index < chances.count else { continue }
+                let name = label.scientificName.lowercased()
+                known.insert(name)
+                if chances[index].doubleValue >= Self.expectedSpeciesChance { expected.insert(name) }
+            }
+            return (known, expected)
+        }
+    }
+
+    /// Lowest geo model score that counts as "expected here".
+    static let expectedSpeciesChance = 0.03
+
+    /// BirdNET's calendar: four "weeks" in each month, 1 to 48.
+    static func geoWeek(of date: Date, calendar: Calendar = .current) -> Int {
+        let parts = calendar.dateComponents([.month, .day], from: date)
+        return ((parts.month ?? 1) - 1) * 4 + min(4, ((parts.day ?? 1) - 1) / 7 + 1)
     }
 
     /// Hot-path variant of `makeInputProvider` that reuses a single cached input
@@ -260,10 +307,14 @@ actor BirdNetCoreMLRecognizer {
 
         let compiledURL = try await MLModel.compileModel(at: source)
         if let cachedURL {
-            // Drop caches left behind by older app versions before storing this one.
+            // Drop caches left behind by older app versions before storing this one,
+            // but keep the app's other model.
             let directory = cachedURL.deletingLastPathComponent()
+            let sameVersion = "-v\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0")-"
+            let sameModel = "\(source.deletingPathExtension().lastPathComponent)-v"
             if let contents = try? fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
-                for url in contents where url.pathExtension == "mlmodelc" {
+                for url in contents where url.pathExtension == "mlmodelc"
+                    && (url.lastPathComponent.hasPrefix(sameModel) || !url.lastPathComponent.contains(sameVersion)) {
                     try? fileManager.removeItem(at: url)
                 }
             }
@@ -292,10 +343,15 @@ actor BirdNetCoreMLRecognizer {
         let text = try String(contentsOf: url, encoding: .utf8)
         return text
             .split(whereSeparator: \.isNewline)
-            .map(String.init)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-            .map { raw in
+            .map { line in
+                // Scientific_Common <TAB> geo model index <TAB> BirdNET V2.4 label.
+                // History and muted species are stored by a hash of the V2.4 label,
+                // so a species keeps that label after it is renamed.
+                let columns = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+                let raw = columns[0]
+                let geo = columns[safe: 1] ?? ""
                 let scientific: String
                 let common: String
                 if let separator = raw.firstIndex(of: "_") {
@@ -306,10 +362,11 @@ actor BirdNetCoreMLRecognizer {
                     common = raw
                 }
                 return SpeciesLabel(
-                    raw: raw,
                     scientificName: scientific,
                     commonName: common,
-                    id: stableID(for: raw)
+                    id: stableID(for: columns[safe: 2] ?? raw),
+                    geoIndex: Int(geo),
+                    isIgnored: geo == "ignore"
                 )
             }
     }
@@ -421,17 +478,14 @@ actor BirdNetCoreMLRecognizer {
             }
         }
 
-        if scores.dataType == .float32 {
-            // Scanning through the typed buffer avoids boxing one NSNumber per
-            // species (~6.5k allocations) on every window.
-            scores.withUnsafeBufferPointer(ofType: Float.self) { buffer in
-                for (index, value) in buffer.enumerated() {
-                    consider(index, Double(value))
-                }
-            }
-        } else {
-            for index in 0..<scores.count {
-                consider(index, scores[index].doubleValue)
+        // The model answers in Float16, which Swift can't read on Intel Macs. Let Core ML
+        // convert it: reading element by element boxes ~12k NSNumbers on every window.
+        let floats = scores.dataType == .float32
+            ? scores
+            : MLMultiArray(concatenating: [scores], axis: 0, dataType: .float32)
+        floats.withUnsafeBufferPointer(ofType: Float.self) { buffer in
+            for (index, value) in buffer.enumerated() {
+                consider(index, Double(value))
             }
         }
 

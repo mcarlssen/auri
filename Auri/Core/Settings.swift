@@ -318,7 +318,7 @@ final class AppSettings: ObservableObject {
     @Published var spectrogramMinFrequency: Double {
         didSet {
             if spectrogramMinFrequency >= spectrogramMaxFrequency {
-                spectrogramMaxFrequency = min(20_000, spectrogramMinFrequency + 100)
+                spectrogramMaxFrequency = min(16_000, spectrogramMinFrequency + 100)
             }
             save()
         }
@@ -406,7 +406,7 @@ final class AppSettings: ObservableObject {
             rawValue: defaults.string(forKey: "spectrogramFrequencyScale") ?? ""
         ) ?? .mel
         spectrogramMinFrequency = defaults.object(forKey: "spectrogramMinFrequency") as? Double ?? 100
-        spectrogramMaxFrequency = defaults.object(forKey: "spectrogramMaxFrequency") as? Double ?? 15_000
+        spectrogramMaxFrequency = min(16_000, defaults.object(forKey: "spectrogramMaxFrequency") as? Double ?? 15_000)
         suppressedCounts = defaults.dictionary(forKey: "suppressedCounts") as? [String: Int] ?? [:]
         recentClearedAt = defaults.object(forKey: "recentClearedAt") as? Date ?? Date()
     }

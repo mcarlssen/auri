@@ -35,36 +35,30 @@ The main window has tabs for Monitor, Offline, History, Ignore List, eBird, and 
    cd auri
    ```
 
-2. Download the BirdNET Core ML model (~46 MB):
-
-   ```bash
-   ./scripts/setup-birdnet-model.sh
-   ```
-
-   This copies `audio-model-fp16.mlpackage` and `en_us.txt` labels into `Auri/Resources/BirdNet/`. The script looks for a local [BirdNET-CoreML](https://github.com/gioneill/BirdNET-CoreML) checkout or the spike tool's model cache.
-
-3. Open `Auri.xcodeproj` in Xcode and build (⌘B) or run (⌘R).
+2. Open `Auri.xcodeproj` in Xcode and build (⌘B) or run (⌘R).
 
 ### First launch
 
 1. Grant microphone access when prompted.
 2. Adjust **confidence threshold** in Settings (default 60%).
-3. Optionally enable **Location & rarity** and enter a free [eBird API key](https://ebird.org/api/keygen) for regional filtering.
+3. Turn on **Location & rarity** to hide species that aren't expected at your location this week. A free [eBird API key](https://ebird.org/api/keygen) adds recent sightings nearby.
 4. Start listening from the Monitor tab or the menu bar popover.
 
 ## How it works
 
 ```
 Microphone / system audio
-  → 3-second windows @ 48 kHz
+  → 3-second windows @ 32 kHz
   → BirdNET Core ML (top-10 candidates per window)
   → threshold, ignore list, location filter, cooldown
   → notifications + history
 ```
 
-BirdNET identifies up to 6,521 species from the bundled `en_us` label set. Inference runs on Apple silicon in roughly 30–50 ms per window (M1 baseline).
+BirdNET+ V3.0 recognizes 11,709 animal species, 9,788 of them birds. Auri ignores its human and machine sound classes.
 
-Location filtering uses eBird regional checklists post-inference. The audio model itself does not accept location or date inputs — Merlin's metadata model is not included in this Core ML conversion.
+Location filtering uses the BirdNET+ geomodel, which predicts the species at a place in each week of the year. Both models run on your Mac, offline.
+
+`scripts/convert-birdnet-model.py` downloads the published models and rebuilds the files in `Auri/Resources/BirdNet/`. The audio model's weights are reduced to 8 bits.
 
 ## Project structure
 
@@ -85,7 +79,7 @@ auri/
 
 ## Attribution
 
-- **BirdNET** — acoustic classification model ([BirdNET](https://birdnet.cornell.edu/)); Core ML conversion by [gioneill/BirdNET-CoreML](https://github.com/gioneill/BirdNET-CoreML)
+- **BirdNET+ V3.0 and geomodel** — by the [BirdNET team](https://birdnet.cornell.edu/), from [Zenodo](https://zenodo.org/records/24362980), under the [Apache License 2.0](Auri/Resources/BirdNet/MODEL_LICENSE.txt). Auri isn't affiliated with or endorsed by the BirdNET project.
 - **eBird** — regional species data provided by [eBird.org](https://ebird.org), a project of the Cornell Lab of Ornithology
 
 ## Development

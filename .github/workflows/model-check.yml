@@ -1,0 +1,54 @@
+# Temporary: does the bundled 8-bit model match the published one, and how fast is it?
+name: Model check
+on:
+  push:
+    branches: [claude/adoring-cerf-4xz38h]
+    paths: [.github/workflows/model-check.yml, "Auri/Resources/BirdNet/**"]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: |
+          pip install -q coremltools onnxruntime numpy & 
+          B=https://zenodo.org/api/records/24362980/files/BirdNET%2B_V3.0_Global_12K_
+          curl -sSfL --retry 3 -o fp16.zip "${B}FP16.mlpackage.zip/content" &
+          curl -sSfL --retry 3 -o ref.onnx "${B}FP32.onnx/content" &
+          curl -sSfL --retry 3 -o site.zip "https://zenodo.org/api/records/20513304/files/MABI.zip/content" &
+          wait; unzip -q fp16.zip; unzip -q site.zip -d site
+          python - <<'PY'
+          import glob, subprocess, time, wave
+          import coremltools as ct, numpy as np, onnxruntime as ort
+          windows = []
+          for path in sorted(glob.glob("site/**/*.wav", recursive=True))[::4]:
+              subprocess.run(["afconvert", "-f", "WAVE", "-d", "LEI16@32000", "-c", "1", path, "/tmp/a.wav"], check=True)
+              with wave.open("/tmp/a.wav") as w:
+                  a = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32) / 32768
+              windows += [a[i:i + 96000] for i in range(0, len(a) - 96000 + 1, 288000)]
+          x = np.stack(windows)[:80]
+          s = ort.InferenceSession("ref.onnx", providers=["CPUExecutionProvider"])
+          ref = np.concatenate([s.run(["predictions"], {s.get_inputs()[0].name: x[i:i + 8]})[0] for i in range(0, len(x), 8)])
+          print("windows", len(x), "reference scores over 0.35:", int((ref > .35).sum()))
+          fp16 = glob.glob("BirdNET*FP16.mlpackage")[0]
+          for name, path in (("fp16", fp16), ("bundled", "Auri/Resources/BirdNet/audio-model.mlpackage")):
+              for unit in ("CPU_ONLY", "ALL"):
+                  t = time.time(); m = ct.models.MLModel(path, compute_units=ct.ComputeUnit[unit]); load = time.time() - t
+                  m.predict({"input": x[:1]}); times = []; out = []
+                  for w in x:
+                      t = time.time(); out.append(np.asarray(m.predict({"input": w[None]})["predictions"])[0]); times.append(time.time() - t)
+                  y = np.stack(out); hot = (ref > .1) | (y > .1)
+                  print(f"{name:8} {unit:8} load {load:.1f}s median {np.median(times)*1e3:.0f} ms p95 {np.percentile(times,95)*1e3:.0f} ms"
+                        f" | max diff {np.abs(y-ref).max():.3f} mean diff where >0.1 {np.abs(y-ref)[hot].mean():.4f}"
+                        f" same top species {(y.argmax(1)==ref.argmax(1)).mean():.3f} >0.35: {int((y>.35).sum())}"
+                        f" agree {int(((y>.35)&(ref>.35)).sum())} nan {int(np.isnan(y).sum())} silence {np.asarray(m.predict({'input': np.zeros((1,96000),np.float32)})['predictions']).max():.3f}", flush=True)
+          geo = ct.models.MLModel("Auri/Resources/BirdNet/geo-model.mlpackage", compute_units=ct.ComputeUnit.CPU_ONLY)
+          labels = [l.rstrip("\n").split("\t") for l in open("Auri/Resources/BirdNet/labels/en_us.txt", encoding="utf-8")]
+          p = np.asarray(geo.predict({"input": np.array([[40.16, -79.27, 17]], np.float32)})["probabilities"])[0]
+          for want in ("American Robin", "Wood Thrush", "European Robin", "Dark-eyed Junco"):
+              l = next(l for l in labels if l[0].endswith("_" + want)); print(want, round(float(p[int(l[1])]), 3))
+          PY

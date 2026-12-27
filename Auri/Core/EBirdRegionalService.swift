@@ -5,35 +5,15 @@ private func RegionLog(_ message: @autoclosure () -> String) {
     RecognitionLogger.log(message(), category: "Location")
 }
 
-/// Uses the eBird API to determine whether a species is expected at the user's location.
+/// Uses the eBird API for the user's region, recent sightings nearby and species links.
+/// The bundled geo model, not eBird, decides which species are expected here.
 /// Requires a free API key from https://ebird.org/api/keygen
 actor EBirdRegionalService {
     static let shared = EBirdRegionalService()
 
-    /// A snapshot of the current regional data, handed to the main actor so
-    /// detections and the live model-output feed can be range-filtered synchronously.
-    struct RegionalSnapshot: Sendable {
-        let regionLabel: String?
-        /// Lowercased scientific names expected in the current region.
-        let inRegionScientificNames: Set<String>
-        /// Lowercased scientific names known to the eBird taxonomy. A name absent
-        /// here can't be judged in/out of region (e.g. a BirdNET label that doesn't
-        /// map to an eBird species), so callers must not filter it.
-        let knownScientificNames: Set<String>
-    }
-
     private var regionLabel: String?
     private var lastRefreshLocation: CLLocation?
     private var sciNameToCode: [String: String] = [:]
-
-    /// Full eBird taxonomy, loaded once (it is region-independent): maps species
-    /// code → lowercased scientific name, alongside the set of all scientific names.
-    private var taxonomyCodeToScientific: [String: String] = [:]
-    private var taxonomyScientificNames: Set<String> = []
-
-    /// Lowercased scientific names expected in the current region, derived by
-    /// intersecting the regional species-code list with the taxonomy.
-    private var regionalScientificNames: Set<String> = []
 
     /// Cache for the "recently reported near you" feed powering the expected-nearby
     /// list. Kept on its own coarse TTL because recent sightings change slowly
@@ -46,19 +26,11 @@ actor EBirdRegionalService {
         regionLabel
     }
 
-    func regionalSnapshot() -> RegionalSnapshot {
-        RegionalSnapshot(
-            regionLabel: regionLabel,
-            inRegionScientificNames: regionalScientificNames,
-            knownScientificNames: taxonomyScientificNames
-        )
-    }
-
     func refreshIfNeeded(location: CLLocation, apiKey: String) async {
         let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedKey.isEmpty else { return }
 
-        if let last = lastRefreshLocation, last.distance(from: location) < 5_000, !regionalScientificNames.isEmpty {
+        if let last = lastRefreshLocation, last.distance(from: location) < 5_000 {
             return
         }
 
@@ -67,16 +39,8 @@ actor EBirdRegionalService {
             return
         }
 
-        guard let speciesCodes = await fetchRegionalSpecies(regionCode: regionCode, apiKey: trimmedKey) else {
-            RegionLog("region \(regionCode): failed to fetch species list")
-            return
-        }
-
-        await loadTaxonomyIfNeeded(apiKey: trimmedKey)
-        regionalScientificNames = Set(speciesCodes.compactMap { taxonomyCodeToScientific[$0] })
         regionLabel = regionCode
         lastRefreshLocation = location
-        RegionLog("region \(regionCode): \(speciesCodes.count) species codes, \(regionalScientificNames.count) matched to taxonomy")
     }
 
     /// Species reported to eBird near the user within the last 14 days,
@@ -123,43 +87,6 @@ actor EBirdRegionalService {
         let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedKey.isEmpty else { return nil }
         return await speciesCode(for: scientificName, apiKey: trimmedKey)
-    }
-
-    /// Fetches the full eBird species taxonomy once and caches the code→scientific
-    /// mapping. The taxonomy is region-independent, so this runs at most once per
-    /// session; later region changes reuse it.
-    private func loadTaxonomyIfNeeded(apiKey: String) async {
-        guard taxonomyScientificNames.isEmpty else { return }
-
-        var components = URLComponents(string: "https://api.ebird.org/v2/ref/taxonomy/ebird")!
-        components.queryItems = [
-            URLQueryItem(name: "fmt", value: "json"),
-            URLQueryItem(name: "cat", value: "species"),
-        ]
-        guard let url = components.url else { return }
-
-        guard let data = await fetch(url: url, apiKey: apiKey),
-              let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-            RegionLog("failed to load eBird taxonomy")
-            return
-        }
-
-        var codeToScientific: [String: String] = [:]
-        codeToScientific.reserveCapacity(rows.count)
-        var scientificNames: Set<String> = []
-        scientificNames.reserveCapacity(rows.count)
-        for row in rows {
-            guard let code = row["speciesCode"] as? String,
-                  let scientific = (row["sciName"] as? String)?.lowercased() else {
-                continue
-            }
-            codeToScientific[code] = scientific
-            scientificNames.insert(scientific)
-        }
-
-        taxonomyCodeToScientific = codeToScientific
-        taxonomyScientificNames = scientificNames
-        RegionLog("loaded eBird taxonomy: \(scientificNames.count) species")
     }
 
     private func speciesCode(for scientificName: String, apiKey: String) async -> String? {
@@ -217,17 +144,6 @@ actor EBirdRegionalService {
             return "US"
         }
         return nil
-    }
-
-    private func fetchRegionalSpecies(regionCode: String, apiKey: String) async -> [String]? {
-        guard let url = URL(string: "https://api.ebird.org/v2/product/spplist/\(regionCode)") else {
-            return nil
-        }
-        guard let data = await fetch(url: url, apiKey: apiKey),
-              let codes = try? JSONSerialization.jsonObject(with: data) as? [String] else {
-            return nil
-        }
-        return codes
     }
 
     private func fetchNearbyObservations(regionCode: String, apiKey: String) async -> [NearbyObservation]? {

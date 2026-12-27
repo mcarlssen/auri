@@ -25,19 +25,38 @@ final class RecognizerStaticsTests: XCTestCase {
         // The blank line is dropped, leaving three entries.
         XCTAssertEqual(labels.count, 3)
 
-        XCTAssertEqual(labels[0].raw, "Cardinalis cardinalis_Northern Cardinal")
         XCTAssertEqual(labels[0].scientificName, "Cardinalis cardinalis")
         XCTAssertEqual(labels[0].commonName, "Northern Cardinal")
 
         // Leading/trailing whitespace around the raw line is trimmed before parsing.
-        XCTAssertEqual(labels[1].raw, "Turdus migratorius_American Robin")
         XCTAssertEqual(labels[1].scientificName, "Turdus migratorius")
         XCTAssertEqual(labels[1].commonName, "American Robin")
 
         // No underscore: scientific/common both fall back to the raw string.
-        XCTAssertEqual(labels[2].raw, "NoUnderscoreLabel")
         XCTAssertEqual(labels[2].scientificName, "NoUnderscoreLabel")
         XCTAssertEqual(labels[2].commonName, "NoUnderscoreLabel")
+    }
+
+    func testRenamedSpeciesKeepsItsOldIDAndSoundsAreIgnored() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).txt")
+        try "Astur cooperii_Cooper's Hawk\t6197\tAccipiter cooperii_Cooper's Hawk\nGun_Gun\tignore\nHyla_Frog\n"
+            .write(to: url, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let labels = try BirdNetCoreMLRecognizer.loadSpeciesLabels(from: url)
+        XCTAssertEqual(labels[0].scientificName, "Astur cooperii")
+        XCTAssertEqual(labels[0].id, BirdNetCoreMLRecognizer.stableID(for: "Accipiter cooperii_Cooper's Hawk"))
+        XCTAssertEqual(labels.map(\.geoIndex), [6197, nil, nil])
+        XCTAssertEqual(labels.map(\.isIgnored), [false, true, false])
+        XCTAssertEqual(labels[2].id, BirdNetCoreMLRecognizer.stableID(for: "Hyla_Frog"))
+    }
+
+    func testGeoWeekHasFourWeeksPerMonth() {
+        let calendar = Calendar(identifier: .gregorian)
+        func week(_ month: Int, _ day: Int) -> Int {
+            let date = calendar.date(from: DateComponents(year: 2026, month: month, day: day, hour: 12))!
+            return BirdNetCoreMLRecognizer.geoWeek(of: date, calendar: calendar)
+        }
+        XCTAssertEqual([week(1, 1), week(1, 7), week(1, 8), week(1, 31), week(12, 31)], [1, 1, 2, 4, 48])
     }
 
     // MARK: - stableID

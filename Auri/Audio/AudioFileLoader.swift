@@ -24,7 +24,7 @@ enum AudioFileLoader {
     }
 }
 
-/// Reads an audio file as overlapping 3-second windows of 48 kHz mono Float32 PCM.
+/// Reads an audio file as overlapping 3-second windows of 32 kHz mono Float32 PCM.
 ///
 /// Decodes about a second at a time, so memory use doesn't depend on the length of
 /// the recording. (Decoding everything first took gigabytes for a 90-minute file.)
