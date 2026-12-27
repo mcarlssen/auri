@@ -111,3 +111,19 @@ final class IgnoreListTests: XCTestCase {
         XCTAssertFalse(ignoreList.isSpeciesIgnored(birdId: 1, birdName: "Robin"))
     }
 }
+
+@MainActor
+final class ConfidenceThresholdMigrationTests: XCTestCase {
+    func testThresholdSavedForV24MovesUpOnce() throws {
+        let name = "threshold-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        XCTAssertEqual(AppSettings.savedConfidenceThreshold(in: defaults), 0.5)
+        for (old, new) in [(0.35, 0.5), (0.7, 0.8), (0.9, 0.9)] {
+            defaults.set(old, forKey: "confidenceThreshold")
+            XCTAssertEqual(AppSettings.savedConfidenceThreshold(in: defaults), new, accuracy: 1e-9)
+        }
+        defaults.set(0.35, forKey: "confidenceThresholdV3")
+        XCTAssertEqual(AppSettings.savedConfidenceThreshold(in: defaults), 0.35)
+    }
+}

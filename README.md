@@ -40,7 +40,7 @@ The main window has tabs for Monitor, Offline, History, Ignore List, eBird, and 
 ### First launch
 
 1. Grant microphone access when prompted.
-2. Adjust **confidence threshold** in Settings (default 60%).
+2. Adjust **confidence threshold** in Settings (default 50%).
 3. Turn on **Location & rarity** to hide species that aren't expected at your location this week. A free [eBird API key](https://ebird.org/api/keygen) adds recent sightings nearby.
 4. Start listening from the Monitor tab or the menu bar popover.
 

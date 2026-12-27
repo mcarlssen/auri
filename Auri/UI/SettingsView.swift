@@ -194,7 +194,7 @@ struct SettingsView: View {
                         }
                     }
 
-                    Text("Auto-gain normalizes quiet input toward a level BirdNET expects. Try a 25–40% threshold or use the suggested value after a minute of listening.")
+                    Text("Auto-gain normalizes quiet input toward a level BirdNET expects. Try a 40–60% threshold or use the suggested value after a minute of listening.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
 
