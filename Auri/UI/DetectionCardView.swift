@@ -1,5 +1,25 @@
 import SwiftUI
 
+/// Looks like a small `.bordered` button, but is drawn by SwiftUI. `.bordered` makes
+/// an `NSButton`, and AppKit never frees its observation records after the card goes
+/// away. With seven buttons on a card that comes and goes with the birds, that's a leak.
+private struct CardButtonStyle: ButtonStyle {
+    var tint: Color?
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(tint ?? .primary)
+            .padding(.horizontal, 6)
+            .background(
+                (tint ?? .primary).opacity(configuration.isPressed ? 0.25 : 0.1),
+                in: RoundedRectangle(cornerRadius: 5)
+            )
+            .contentShape(Rectangle())
+            .opacity(isEnabled ? 1 : 0.4)
+    }
+}
+
 struct DetectionCardView: View {
     enum TimeDisplay {
         case relative
@@ -205,8 +225,7 @@ struct DetectionCardView: View {
                             .font(.system(size: 10))
                             .frame(width: 20, height: 18)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .buttonStyle(CardButtonStyle())
                     .help(isPlayingClip ? "Stop" : "Play the audio that triggered this detection")
                     .accessibilityLabel(isPlayingClip ? "Stop clip" : "Play detection clip")
                 }
@@ -368,11 +387,9 @@ struct DetectionCardView: View {
                 .font(.system(size: 11))
                 .frame(width: 24, height: 20)
         }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
         // Tint the button while its state is active so the toggle (click again to
         // clear) is discoverable; inactive buttons keep the default appearance.
-        .tint(isActive ? activeTint : nil)
+        .buttonStyle(CardButtonStyle(tint: isActive ? activeTint : nil))
         .help(help)
         .accessibilityLabel(help)
     }
