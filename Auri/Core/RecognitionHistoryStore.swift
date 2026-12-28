@@ -84,6 +84,13 @@ final class RecognitionHistoryStore: ObservableObject {
         scheduleSave()
     }
 
+    /// Swap in a changed copy of an entry; no-op if it was deleted meanwhile.
+    func update(_ detection: BirdDetection) {
+        guard let index = entries.firstIndex(where: { $0.id == detection.id }) else { return }
+        entries[index] = detection
+        scheduleSave()
+    }
+
     func clear() {
         entries.removeAll()
         scheduleSave()
@@ -105,7 +112,7 @@ final class RecognitionHistoryStore: ObservableObject {
         entries = entries.map { entry in
             guard ids.contains(entry.id), entry.verification != verification else { return entry }
             changed = true
-            return entry.withVerification(verification)
+            return entry.with(verification: verification)
         }
         guard changed else { return }
         scheduleSave()
