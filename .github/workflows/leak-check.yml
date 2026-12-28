@@ -1,0 +1,66 @@
+# Temporary: finds what creates the NSKeyValueDependency records that build up while listening.
+name: Leak check
+on:
+  push:
+    paths: [.github/workflows/leak-check.yml]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: macos-15
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [stacks, no-menu, no-help]
+    name: ${{ matrix.variant }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          brew install --quiet blackhole-2ch switchaudio-osx
+          sudo killall coreaudiod
+          sleep 3
+      - name: Variant
+        run: |
+          mkdir out
+          python3 Tests/Soak/prepare.py . out
+          python3 - "${{ matrix.variant }}" <<'PY'
+          import re, sys, pathlib
+          v = sys.argv[1]
+          for p in pathlib.Path("Auri/UI").glob("*.swift"):
+              s = t = p.read_text()
+              if v == "no-menu": s = re.sub(r"\n        \.contextMenu \{.*?\n        \}", "", s, flags=re.S)
+              if v == "no-help": s = re.sub(r"\.help\(", ".accessibilityHint(", s)
+              if s != t: print("patched", p); p.write_text(s)
+          PY
+      - name: Build
+        run: xcodebuild -quiet -project Auri.xcodeproj -scheme Auri -configuration Release -derivedDataPath build CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="-" DEVELOPMENT_TEAM="" build
+      - name: Measure
+        run: |
+          D=com.x38.auri
+          sqlite3 "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags) VALUES ('kTCCServiceMicrophone','$D',0,2,4,1,'UNUSED',0);"
+          SwitchAudioSource -t output -s "BlackHole 2ch"; SwitchAudioSource -t input -s "BlackHole 2ch"
+          (while true; do afplay out/birds.wav; done) &
+          defaults write $D debugLogging -bool true; defaults write $D startListeningAtLogin -bool true
+          defaults write $D audioInputSource -string blackhole; defaults write $D confidenceThresholdV3 -float 0
+          defaults write $D detectionOverlapV2 -string fiveSixths; defaults write $D notificationsEnabled -bool false
+          EXTRA=(); [ "${{ matrix.variant }}" = stacks ] && EXTRA=(--env MallocStackLogging=1)
+          open "${EXTRA[@]}" --stdout out/app.log --stderr out/app.log build/Build/Products/Release/Auri.app
+          sleep 20; PID=$(pgrep -x Auri)
+          for i in 1 2 3; do
+            sleep 45
+            echo "RECORDS $i: $(heap -s "$PID" 2>/dev/null | awk '$4=="NSKeyValueDependency"{print $1}') footprint $(footprint "$PID" 2>/dev/null | grep -o 'Footprint: [0-9]* MB') checks $(grep -c 'inference finished' out/app.log)"
+          done
+          if [ "${{ matrix.variant }}" = stacks ]; then
+            heap -addresses=NSKeyValueDependency "$PID" 2>/dev/null | grep -o '0x[0-9a-f]*' > out/addresses.txt || true
+            wc -l out/addresses.txt; head -3 out/addresses.txt
+            ADDR=$(awk 'NR%997==0' out/addresses.txt | head -40)
+            malloc_history "$PID" $ADDR > out/stacks.txt 2>&1 || true
+            wc out/stacks.txt; head -c 6000 out/stacks.txt
+          fi
+          kill %1; pkill afplay; true
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: leak-${{ matrix.variant }}
+          path: out/*.txt
