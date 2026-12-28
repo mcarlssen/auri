@@ -174,29 +174,32 @@ struct DetectionCardView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(detection.birdName)
-                    .font(.headline)
-                if group.count > 1 {
-                    Text("×\(group.count)")
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(stripeColor.opacity(0.2), in: Capsule())
-                        .foregroundStyle(stripeColor)
-                        .help("\(group.count) detections in this run")
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(detection.birdName)
+                        .font(.headline)
+                    if group.count > 1 {
+                        Text("×\(group.count)")
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(stripeColor.opacity(0.2), in: Capsule())
+                            .foregroundStyle(stripeColor)
+                            .help("\(group.count) detections in this run")
+                    }
+                    Spacer(minLength: 8)
+                    timeLabel
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .opacity(isHovering ? 0 : 1)
                 }
-                Spacer(minLength: 8)
-                timeLabel
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                    .opacity(isHovering ? 0 : 1)
-            }
 
-            Text(detection.scientificName)
-                .font(.subheadline.italic())
-                .foregroundStyle(.secondary)
+                Text(detection.scientificName)
+                    .font(.subheadline.italic())
+                    .foregroundStyle(.secondary)
+            }
+            .drawingGroup()
 
             HStack(spacing: 8) {
                 if hasClip {
@@ -210,34 +213,37 @@ struct DetectionCardView: View {
                     .help(isPlayingClip ? "Stop" : "Play the audio that triggered this detection")
                     .accessibilityLabel(isPlayingClip ? "Stop clip" : "Play detection clip")
                 }
-                confidenceBar
-                Text(String(format: "%.0f%%", group.peakConfidence * 100))
-                    .font(.caption.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(confidenceBand.color)
-                    .help(group.count > 1 ? "Peak confidence across \(group.count) detections" : "Confidence")
-                Text(confidenceBand.label)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(confidenceBand.color)
+                HStack(spacing: 8) {
+                    confidenceBar
+                    Text(String(format: "%.0f%%", group.peakConfidence * 100))
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(confidenceBand.color)
+                        .help(group.count > 1 ? "Peak confidence across \(group.count) detections" : "Confidence")
+                    Text(confidenceBand.label)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(confidenceBand.color)
 
-                verificationChip
+                    verificationChip
 
-                if isFirstEver {
-                    Text("★ First")
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(.blue.opacity(0.18), in: Capsule())
-                        .foregroundStyle(.blue)
-                        .help("First time you've recorded this species")
-                } else if let lifetimeCount, lifetimeCount > 1 {
-                    Text("\(lifetimeCount) lifetime")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    if isFirstEver {
+                        Text("★ First")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(.blue.opacity(0.18), in: Capsule())
+                            .foregroundStyle(.blue)
+                            .help("First time you've recorded this species")
+                    } else if let lifetimeCount, lifetimeCount > 1 {
+                        Text("\(lifetimeCount) lifetime")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    rarityBadge
+
+                    Spacer()
                 }
-
-                rarityBadge
-
-                Spacer()
+                .drawingGroup()
             }
             .padding(.top, 2)
         }
@@ -255,10 +261,15 @@ struct DetectionCardView: View {
                 .frame(width: 4)
         }
         .overlay(alignment: .topTrailing) {
-            hoverActions
-                .padding(.top, 7)
-                .padding(.trailing, 8)
-                .opacity(isHovering ? 1 : 0)
+            // macOS never frees its records of a view that SwiftUI discards, and cards
+            // come and go with the birds, so keep the number of views per card low:
+            // no hidden buttons here, and one drawing per text block (`drawingGroup`).
+            if isHovering {
+                hoverActions
+                    .padding(.top, 7)
+                    .padding(.trailing, 8)
+                    .transition(.opacity)
+            }
         }
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.12)) {
