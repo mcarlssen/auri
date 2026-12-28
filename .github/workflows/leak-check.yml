@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [stacks, no-menu, no-help]
+        variant: [grouped, hover-only]
     name: ${{ matrix.variant }}
     steps:
       - uses: actions/checkout@v4
@@ -29,8 +29,7 @@ jobs:
           v = sys.argv[1]
           for p in pathlib.Path("Auri/UI").glob("*.swift"):
               s = t = p.read_text()
-              if v == "no-menu": s = re.sub(r"\n        \.contextMenu \{.*?\n        \}", "", s, flags=re.S)
-              if v == "no-help": s = re.sub(r"\.help\(", ".accessibilityHint(", s)
+              if v == "hover-only": s = s.replace(".drawingGroup()", "")
               if s != t: print("patched", p); p.write_text(s)
           PY
       - name: Build
@@ -44,13 +43,14 @@ jobs:
           defaults write $D debugLogging -bool true; defaults write $D startListeningAtLogin -bool true
           defaults write $D audioInputSource -string blackhole; defaults write $D confidenceThresholdV3 -float 0
           defaults write $D detectionOverlapV2 -string fiveSixths; defaults write $D notificationsEnabled -bool false
-          EXTRA=(); [ "${{ matrix.variant }}" = stacks ] && EXTRA=(--env MallocStackLogging=1)
+          touch out/keep.txt; EXTRA=(); [ "${{ matrix.variant }}" = stacks ] && EXTRA=(--env MallocStackLogging=1)
           open "${EXTRA[@]}" --stdout out/app.log --stderr out/app.log build/Build/Products/Release/Auri.app
           sleep 20; PID=$(pgrep -x Auri)
           for i in 1 2 3; do
             sleep 45
             echo "RECORDS $i: $(heap -s "$PID" 2>/dev/null | awk '$4=="NSKeyValueDependency"{print $1}') footprint $(footprint "$PID" 2>/dev/null | grep -o 'Footprint: [0-9]* MB') checks $(grep -c 'inference finished' out/app.log)"
           done
+          screencapture -x out/screen.png || true
           if [ "${{ matrix.variant }}" = stacks ]; then
             heap -addresses=NSKeyValueDependency "$PID" 2>/dev/null | grep -o '0x[0-9a-f]*' > out/addresses.txt || true
             wc -l out/addresses.txt; head -3 out/addresses.txt
@@ -63,4 +63,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: leak-${{ matrix.variant }}
-          path: out/*.txt
+          path: |
+            out/*.txt
+            out/*.png
