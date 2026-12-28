@@ -715,27 +715,23 @@ final class BirdDetectionViewModel: ObservableObject {
             return false
         }
 
-        // LIVE audio, opt-in only: when corroboration is enabled, require the
-        // species to clear threshold across multiple overlapping windows before it
-        // qualifies, dropping isolated single-window false positives. With overlap
-        // off there is only one look per window, so the requirement collapses to 1
-        // (pass-through). When the setting is off (the default) a single window is
-        // enough, so brief and isolated calls surface immediately. The .file path
-        // uses its own timeline cooldown, so leave it — and its confidence — untouched.
+        // LIVE audio: a weak match may need a second overlapping check to agree, which
+        // drops isolated false positives. The .file path uses its own timeline
+        // cooldown, so leave it — and its confidence — untouched.
         var effectiveConfidence = response.confidence
-        if source == .live, settings.corroborationEnabled {
-            let hopSamples = settings.detectionOverlap.hopSamples(
-                windowSamples: BirdNetCoreMLRecognizer.windowSamples
+        if source == .live {
+            let required = settings.detectionOverlap.requiredChecks(
+                confidence: response.confidence,
+                alwaysConfirm: settings.corroborationEnabled
             )
-            let requiredWindows = hopSamples < BirdNetCoreMLRecognizer.windowSamples ? 2 : 1
-            guard let corroboratedConfidence = corroborator.corroborate(
+            guard let corroborated = corroborator.corroborate(
                 speciesId: response.id,
                 confidence: response.confidence,
-                required: requiredWindows
+                required: required
             ) else {
                 return false
             }
-            effectiveConfidence = corroboratedConfidence
+            if required > 1 { effectiveConfidence = corroborated }
         }
 
         let rarity = rarityInfo(scientificName: response.scientificName)
