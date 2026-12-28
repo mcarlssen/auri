@@ -130,6 +130,7 @@ final class ConfidenceThresholdMigrationTests: XCTestCase {
     }
 }
 
+@MainActor
 final class FasterChecksTests: XCTestCase {
     func testOnlyWeakMatchesNeedASecondCheck() {
         func required(_ overlap: DetectionOverlap, _ confidence: Double, always: Bool = false) -> Int {
