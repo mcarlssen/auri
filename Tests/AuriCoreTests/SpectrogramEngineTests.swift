@@ -175,14 +175,9 @@ final class SpectrogramEngineTests: XCTestCase {
         // displayBinIndex = Int(clamped * (height - 1)); for 4 kHz this is 113.
         let expectedBin = Int(clamped * Float(displayHeight - 1))
 
-        // --- Derivation of pixel row from renderPixels ---
-        // renderPixels writes: value = sourceColumn[freqIndex] where freqIndex = height-1-row,
-        // to memory offset ((height-1-row)*width + displayX)*4. Since the memory row index
-        // (height-1-row) equals freqIndex, memory-row R stores sourceColumn[R]; the two
-        // "height-1-row" flips cancel. makeImage() wraps the backing buffer without a
-        // vertical flip, so CGImage.dataProvider bytes at row R correspond to displayBin R.
-        // => expected image row == expectedBin (NOT height-1-expectedBin).
-        //
+        // An image's first row is its top, and the axis puts high frequencies at the top.
+        let expectedRow = displayHeight - 1 - expectedBin
+
         // The newest column is rendered at x = width-1 (age 0), so we inspect the last column.
         guard let cfData = image.dataProvider?.data else {
             XCTFail("snapshot image has no pixel data")
@@ -210,8 +205,8 @@ final class SpectrogramEngineTests: XCTestCase {
         XCTAssertGreaterThan(bestIntensity, 0, "expected non-zero energy in the tone column")
         // ±2 rows tolerance absorbs FFT-bin quantization and window leakage.
         XCTAssertLessThanOrEqual(
-            abs(bestRow - expectedBin), 2,
-            "4 kHz tone landed at row \(bestRow); expected ~\(expectedBin)"
+            abs(bestRow - expectedRow), 2,
+            "4 kHz tone landed at row \(bestRow); expected ~\(expectedRow)"
         )
     }
 
@@ -233,9 +228,26 @@ final class SpectrogramEngineTests: XCTestCase {
         }
         let low = brightestRow(x: 0)
         let high = brightestRow(x: displayWidth - 1)
-        XCTAssertGreaterThan(high, low + 20)
+        XCTAssertLessThan(high, low - 20, "high frequencies belong at the top")
         for x in 0..<displayWidth {
             XCTAssertEqual(brightestRow(x: x), x < displayWidth - 100 ? low : high, accuracy: 1, "column \(x)")
+        }
+    }
+
+    /// Mel rows at low frequencies are narrower than an FFT bin; none may stay black.
+    func testNoRowIsLeftBlack() throws {
+        for sampleRate in [32_000, 48_000] {
+            let engine = SpectrogramEngine(configuration: SpectrogramConfiguration(
+                sampleRate: sampleRate, fftSize: 1024, hopSize: 512, historySeconds: 5,
+                minFrequency: 100, maxFrequency: 15_000, frequencyScale: .mel
+            ))
+            var generator = SystemRandomNumberGenerator()
+            _ = engine.ingest(samples: (0..<4_096).map { _ in Float.random(in: -0.1...0.1, using: &generator) })
+            let image = engine.makeSnapshot().cgImage
+            let data = try XCTUnwrap(image.dataProvider?.data) as Data
+            for row in 0..<image.height {
+                XCTAssertGreaterThan(data[row * image.bytesPerRow + (image.width - 1) * 4], 0, "row \(row) at \(sampleRate) Hz")
+            }
         }
     }
 }
