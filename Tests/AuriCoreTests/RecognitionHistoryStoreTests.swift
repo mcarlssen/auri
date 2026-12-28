@@ -118,6 +118,34 @@ final class RecognitionHistoryStoreTests: XCTestCase {
         XCTAssertEqual(store.entries.first?.id, lastId)
     }
 
+    // MARK: - One call, several checks
+
+    func testChecksOfOneCallShareADetection() {
+        let start = Date()
+        let list = [make(timestamp: start, birdId: 2), make(timestamp: start, birdId: 1)]
+        func index(_ birdId: Int, after seconds: Double) -> Int? {
+            BirdDetection.indexOfSameCall(birdId: birdId, in: list, now: start.addingTimeInterval(seconds))
+        }
+        XCTAssertEqual(index(1, after: 0.5), 1)
+        XCTAssertEqual(index(1, after: 1), 1)
+        XCTAssertNil(index(1, after: 1.5), "at 50% overlap every check counts, as before")
+        XCTAssertNil(index(3, after: 0.5), "another species is another call")
+        XCTAssertNil(BirdDetection.indexOfSameCall(birdId: 1, in: [make(timestamp: start, source: .file)], now: start))
+    }
+
+    func testUpdateRaisesTheScoreAndKeepsTheRest() {
+        let dir = makeTempDirectory()
+        defer { removeIfNeeded(dir) }
+        let store = RecognitionHistoryStore(directory: dir)
+        let detection = make(confidence: 0.6).with(verification: .confirmed)
+        store.append(detection)
+        store.update(detection.with(confidence: 0.9))
+        store.update(make(confidence: 1))
+        XCTAssertEqual(store.entries, [detection.with(confidence: 0.9)])
+        XCTAssertEqual(store.entries.first?.id, detection.id)
+        XCTAssertEqual(store.entries.first?.verification, .confirmed)
+    }
+
     // MARK: - Remove
 
     func testRemoveByIdDeletesEntryAndPersists() {

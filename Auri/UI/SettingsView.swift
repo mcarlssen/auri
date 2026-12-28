@@ -156,13 +156,11 @@ struct SettingsView: View {
                             viewModel.applyDetectionPipelineSettings()
                         }
 
-                        Toggle("Require multi-window confirmation", isOn: $settings.corroborationEnabled)
+                        Toggle("Confirm every match with a second check", isOn: $settings.corroborationEnabled)
 
-                        if settings.corroborationEnabled {
-                            Text("A species must clear your threshold in two overlapping windows before it's reported, trading ~1.5 s of latency for fewer isolated false positives. Needs window overlap; with overlap off a single window still qualifies.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
+                        Text("When Auri checks more often than every 1.5 s, a match below 70% already needs a second check that agrees. Turn this on to ask that of strong matches too: fewer wrong birds, but slower. It has no effect without overlap.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
 
                         Toggle("Skip silent windows", isOn: $settings.silenceSkipEnabled)
                             .onChange(of: settings.silenceSkipEnabled) { _, _ in

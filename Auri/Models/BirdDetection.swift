@@ -55,15 +55,29 @@ struct BirdDetection: Identifiable, Hashable {
         self.verification = verification
     }
 
-    /// A copy with a new verification state. The stored fields are `let`, so
-    /// rebuild through the memberwise init rather than mutating; `id`,
+    /// Two live checks closer than this heard mostly the same audio, so they're one
+    /// detection however often Auri checks. Just under the 1.5 s between checks at
+    /// 50% overlap, where each check counts.
+    static let sameCallSeconds: TimeInterval = 1.25
+
+    /// Index of the live detection that a new hit on `birdId` belongs to, if its call
+    /// is already recorded. `detections` is newest first.
+    static func indexOfSameCall(birdId: Int, in detections: [BirdDetection], now: Date) -> Int? {
+        detections.firstIndex {
+            $0.birdId == birdId && $0.source == .live
+                && (0..<sameCallSeconds).contains(now.timeIntervalSince($0.timestamp))
+        }
+    }
+
+    /// A copy with a new verification state or confidence. The stored fields are
+    /// `let`, so rebuild through the memberwise init rather than mutating; `id`,
     /// `timestamp`, and every other field are carried over unchanged.
-    func withVerification(_ verification: DetectionVerification) -> BirdDetection {
+    func with(verification: DetectionVerification? = nil, confidence: Double? = nil) -> BirdDetection {
         BirdDetection(
             id: id,
             birdName: birdName,
             scientificName: scientificName,
-            confidence: confidence,
+            confidence: confidence ?? self.confidence,
             timestamp: timestamp,
             birdId: birdId,
             inferenceMs: inferenceMs,
@@ -71,7 +85,7 @@ struct BirdDetection: Identifiable, Hashable {
             sourceFileName: sourceFileName,
             audioOffsetSeconds: audioOffsetSeconds,
             rarity: rarity,
-            verification: verification
+            verification: verification ?? self.verification
         )
     }
 }

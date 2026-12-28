@@ -38,6 +38,7 @@ enum DetectionOverlap: String, CaseIterable, Identifiable, Codable {
     case half
     case twoThirds
     case threeQuarters
+    case fiveSixths
 
     var id: String { rawValue }
 
@@ -47,6 +48,7 @@ enum DetectionOverlap: String, CaseIterable, Identifiable, Codable {
         case .half: return "50% (every 1.5 s)"
         case .twoThirds: return "67% (every 1 s)"
         case .threeQuarters: return "75% (every 0.75 s)"
+        case .fiveSixths: return "83% (every 0.5 s)"
         }
     }
 
@@ -56,12 +58,28 @@ enum DetectionOverlap: String, CaseIterable, Identifiable, Codable {
         case .half: return 2
         case .twoThirds: return 3
         case .threeQuarters: return 4
+        case .fiveSixths: return 6
         }
     }
 
     func hopSamples(windowSamples: Int) -> Int {
         max(1, windowSamples / windowDivisor)
     }
+
+    /// How many recent checks must agree before a live match is reported. More checks
+    /// give false matches more chances, so when Auri checks more often than every
+    /// 1.5 s, a weak match needs a second one. In 82 minutes of labeled recordings,
+    /// this at 0.5 s was faster than single checks at 1.5 s, and as accurate.
+    func requiredChecks(confidence: Double, alwaysConfirm: Bool) -> Int {
+        switch self {
+        case .off: return 1
+        case .half: return alwaysConfirm ? 2 : 1
+        case .twoThirds, .threeQuarters, .fiveSixths:
+            return alwaysConfirm || confidence < Self.strongMatch ? 2 : 1
+        }
+    }
+
+    static let strongMatch = 0.7
 }
 
 enum SpectrogramFrequencyScale: String, CaseIterable, Identifiable, Codable {
@@ -152,6 +170,14 @@ final class AppSettings: ObservableObject {
         return max(old, min(0.8, old + 0.15))
     }
 
+    /// 50% was the default overlap, and it was saved along with every other setting, so
+    /// it moves to the new default once. Any other saved choice stays.
+    static func savedDetectionOverlap(in defaults: UserDefaults) -> DetectionOverlap {
+        if let saved = defaults.string(forKey: "detectionOverlapV2").flatMap(DetectionOverlap.init) { return saved }
+        let old = defaults.string(forKey: "detectionOverlap").flatMap(DetectionOverlap.init) ?? .half
+        return old == .half ? .fiveSixths : old
+    }
+
     @Published var confidenceThreshold: Double {
         didSet { save() }
     }
@@ -164,11 +190,9 @@ final class AppSettings: ObservableObject {
         didSet { save() }
     }
 
-    /// Require a live detection to clear threshold in more than one overlapping
-    /// window before it surfaces. Off by default: a single window is enough, so
-    /// brief and isolated calls are reported immediately. When on (and window
-    /// overlap is enabled) it trades some detection latency for fewer isolated
-    /// single-window false positives.
+    /// Require every live detection, however strong, to clear threshold in more than
+    /// one overlapping window before it surfaces. Off by default: then
+    /// `DetectionOverlap.requiredChecks` asks that only of weak matches.
     @Published var corroborationEnabled: Bool {
         didSet { save() }
     }
@@ -372,9 +396,7 @@ final class AppSettings: ObservableObject {
     private init() {
         confidenceThreshold = Self.savedConfidenceThreshold(in: defaults)
         autoGainEnabled = defaults.object(forKey: "autoGainEnabled") as? Bool ?? true
-        detectionOverlap = DetectionOverlap(
-            rawValue: defaults.string(forKey: "detectionOverlap") ?? ""
-        ) ?? .half
+        detectionOverlap = Self.savedDetectionOverlap(in: defaults)
         corroborationEnabled = defaults.object(forKey: "corroborationEnabled") as? Bool ?? false
         silenceSkipEnabled = defaults.object(forKey: "silenceSkipEnabled") as? Bool ?? true
         silenceSkipThresholdDB = defaults.object(forKey: "silenceSkipThresholdDB") as? Double ?? -65
@@ -459,7 +481,7 @@ final class AppSettings: ObservableObject {
     private func save() {
         defaults.set(confidenceThreshold, forKey: "confidenceThresholdV3")
         defaults.set(autoGainEnabled, forKey: "autoGainEnabled")
-        defaults.set(detectionOverlap.rawValue, forKey: "detectionOverlap")
+        defaults.set(detectionOverlap.rawValue, forKey: "detectionOverlapV2")
         defaults.set(corroborationEnabled, forKey: "corroborationEnabled")
         defaults.set(silenceSkipEnabled, forKey: "silenceSkipEnabled")
         defaults.set(silenceSkipThresholdDB, forKey: "silenceSkipThresholdDB")

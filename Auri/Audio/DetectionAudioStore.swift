@@ -30,14 +30,14 @@ final class DetectionAudioStore: ObservableObject {
         engine.attach(player)
     }
 
-    /// Store the raw Float32 mono `data` window for a detection.
+    /// Store the raw Float32 mono `data` window for a detection, replacing any it has.
     func store(id: UUID, data: Data, sampleRate: Int) {
         guard sampleRate > 0, !data.isEmpty, data.count % MemoryLayout<Float>.size == 0 else { return }
         let count = data.count / MemoryLayout<Float>.size
         var samples = [Float](repeating: 0, count: count)
         _ = samples.withUnsafeMutableBytes { data.copyBytes(to: $0) }
+        if clips[id] == nil { order.append(id) }
         clips[id] = Clip(samples: samples, sampleRate: Double(sampleRate))
-        order.append(id)
         while order.count > maxClips {
             let evicted = order.removeFirst()
             clips.removeValue(forKey: evicted)

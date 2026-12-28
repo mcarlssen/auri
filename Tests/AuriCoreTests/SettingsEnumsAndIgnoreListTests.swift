@@ -7,6 +7,7 @@ final class DetectionOverlapTests: XCTestCase {
         XCTAssertEqual(DetectionOverlap.half.hopSamples(windowSamples: 144_000), 72_000)
         XCTAssertEqual(DetectionOverlap.twoThirds.hopSamples(windowSamples: 144_000), 48_000)
         XCTAssertEqual(DetectionOverlap.threeQuarters.hopSamples(windowSamples: 144_000), 36_000)
+        XCTAssertEqual(DetectionOverlap.fiveSixths.hopSamples(windowSamples: 96_000), 16_000)
     }
 
     func testHopSamplesNeverGoesBelowOne() {
@@ -68,6 +69,7 @@ final class RawValueStabilityTests: XCTestCase {
         XCTAssertEqual(DetectionOverlap.half.rawValue, "half")
         XCTAssertEqual(DetectionOverlap.twoThirds.rawValue, "twoThirds")
         XCTAssertEqual(DetectionOverlap.threeQuarters.rawValue, "threeQuarters")
+        XCTAssertEqual(DetectionOverlap.fiveSixths.rawValue, "fiveSixths")
     }
 
     func testSpectrogramFrequencyScaleRawValues() {
@@ -125,5 +127,33 @@ final class ConfidenceThresholdMigrationTests: XCTestCase {
         }
         defaults.set(0.35, forKey: "confidenceThresholdV3")
         XCTAssertEqual(AppSettings.savedConfidenceThreshold(in: defaults), 0.35)
+    }
+}
+
+@MainActor
+final class FasterChecksTests: XCTestCase {
+    func testOnlyWeakMatchesNeedASecondCheck() {
+        func required(_ overlap: DetectionOverlap, _ confidence: Double, always: Bool = false) -> Int {
+            overlap.requiredChecks(confidence: confidence, alwaysConfirm: always)
+        }
+        XCTAssertEqual(required(.fiveSixths, 0.69), 2)
+        XCTAssertEqual(required(.fiveSixths, 0.7), 1)
+        XCTAssertEqual(required(.fiveSixths, 0.99, always: true), 2)
+        XCTAssertEqual(required(.half, 0.5), 1, "as before")
+        XCTAssertEqual(required(.half, 0.5, always: true), 2)
+        XCTAssertEqual(required(.off, 0.5, always: true), 1, "there is never a second look")
+    }
+
+    func testOldDefaultIntervalMovesOnceAndOtherChoicesStay() throws {
+        let name = "overlap-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        XCTAssertEqual(AppSettings.savedDetectionOverlap(in: defaults), .fiveSixths)
+        defaults.set("half", forKey: "detectionOverlap")
+        XCTAssertEqual(AppSettings.savedDetectionOverlap(in: defaults), .fiveSixths)
+        defaults.set("off", forKey: "detectionOverlap")
+        XCTAssertEqual(AppSettings.savedDetectionOverlap(in: defaults), .off)
+        defaults.set("half", forKey: "detectionOverlapV2")
+        XCTAssertEqual(AppSettings.savedDetectionOverlap(in: defaults), .half)
     }
 }

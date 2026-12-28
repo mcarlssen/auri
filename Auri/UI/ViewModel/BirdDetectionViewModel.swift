@@ -431,7 +431,7 @@ final class BirdDetectionViewModel: ObservableObject {
         let target: DetectionVerification = group.verification == verification ? .unverified : verification
         let ids = Set(group.detections.map(\.id))
         historyStore.setVerification(target, forIds: ids)
-        detections = detections.map { ids.contains($0.id) ? $0.withVerification(target) : $0 }
+        detections = detections.map { ids.contains($0.id) ? $0.with(verification: target) : $0 }
         RecognitionLogger.log(
             "verification \(target.rawValue) for \(group.representative.birdName) (\(ids.count) detection\(ids.count == 1 ? "" : "s"))",
             category: "Verify"
@@ -715,27 +715,23 @@ final class BirdDetectionViewModel: ObservableObject {
             return false
         }
 
-        // LIVE audio, opt-in only: when corroboration is enabled, require the
-        // species to clear threshold across multiple overlapping windows before it
-        // qualifies, dropping isolated single-window false positives. With overlap
-        // off there is only one look per window, so the requirement collapses to 1
-        // (pass-through). When the setting is off (the default) a single window is
-        // enough, so brief and isolated calls surface immediately. The .file path
-        // uses its own timeline cooldown, so leave it — and its confidence — untouched.
+        // LIVE audio: a weak match may need a second overlapping check to agree, which
+        // drops isolated false positives. The .file path uses its own timeline
+        // cooldown, so leave it — and its confidence — untouched.
         var effectiveConfidence = response.confidence
-        if source == .live, settings.corroborationEnabled {
-            let hopSamples = settings.detectionOverlap.hopSamples(
-                windowSamples: BirdNetCoreMLRecognizer.windowSamples
+        if source == .live {
+            let required = settings.detectionOverlap.requiredChecks(
+                confidence: response.confidence,
+                alwaysConfirm: settings.corroborationEnabled
             )
-            let requiredWindows = hopSamples < BirdNetCoreMLRecognizer.windowSamples ? 2 : 1
-            guard let corroboratedConfidence = corroborator.corroborate(
+            guard let corroborated = corroborator.corroborate(
                 speciesId: response.id,
                 confidence: response.confidence,
-                required: requiredWindows
+                required: required
             ) else {
                 return false
             }
-            effectiveConfidence = corroboratedConfidence
+            if required > 1 { effectiveConfidence = corroborated }
         }
 
         let rarity = rarityInfo(scientificName: response.scientificName)
@@ -758,6 +754,19 @@ final class BirdDetectionViewModel: ObservableObject {
             }
         }
 
+        // Checks overlap, so one call matches several in a row. It stays one
+        // detection, with the score and the clip of the best check so far.
+        if source == .live,
+           let index = BirdDetection.indexOfSameCall(birdId: response.id, in: detections, now: Date()) {
+            if effectiveConfidence > detections[index].confidence {
+                let improved = detections[index].with(confidence: effectiveConfidence)
+                detections[index] = improved
+                historyStore.update(improved)
+                keepAudio(for: improved, windowData: windowData, sampleRate: windowSampleRate)
+            }
+            return true
+        }
+
         // "New this session" = first live detection of this species since the
         // last clear; drives the optional new-species-only notification mode.
         let isNewThisSession = source == .live && !sessionSpeciesIDs.contains(response.id)
@@ -776,19 +785,7 @@ final class BirdDetectionViewModel: ObservableObject {
         recordDetection(detection)
         if source == .live {
             sessionSpeciesIDs.insert(response.id)
-            if let windowData {
-                audioClips.store(id: detection.id, data: windowData, sampleRate: windowSampleRate)
-                // detection.confidence here is the effective (possibly
-                // corroborated) confidence — the value shown on the card, and
-                // the right basis for picking a species' best clip.
-                if settings.bestRecordingsEnabled {
-                    bestRecordings.consider(
-                        detection: detection,
-                        windowData: windowData,
-                        sampleRate: windowSampleRate
-                    )
-                }
-            }
+            keepAudio(for: detection, windowData: windowData, sampleRate: windowSampleRate)
         }
 
         if source == .file {
@@ -875,6 +872,17 @@ final class BirdDetectionViewModel: ObservableObject {
         guard settings.locationFilteringEnabled else { return false }
         guard regionStatus(scientificName: scientificName) == .outOfRegion else { return false }
         return confidence < Self.unusualSpeciesConfidenceFloor
+    }
+
+    private func keepAudio(for detection: BirdDetection, windowData: Data?, sampleRate: Int) {
+        guard let windowData else { return }
+        audioClips.store(id: detection.id, data: windowData, sampleRate: sampleRate)
+        // detection.confidence here is the effective (possibly corroborated)
+        // confidence — the value shown on the card, and the right basis for
+        // picking a species' best clip.
+        if settings.bestRecordingsEnabled {
+            bestRecordings.consider(detection: detection, windowData: windowData, sampleRate: sampleRate)
+        }
     }
 
     private func recordDetection(_ detection: BirdDetection) {
